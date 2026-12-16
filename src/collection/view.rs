@@ -22,7 +22,7 @@ use core::{
 /// let view: &[i32] = values.as_view();
 /// assert_eq!(view, [1, 2]);
 /// ```
-pub trait AsView<'collection>: Sized + 'collection {
+pub trait AsView<'collection>: Sized {
     /// The view type.
     type View: Copy + IntoOwned<Self> + 'collection;
 
@@ -35,7 +35,13 @@ pub trait AsView<'collection>: Sized + 'collection {
     /// and `alloc` take for iterators of known length, for example when
     /// collecting into or extending a [`Vec`]. Other implementations should do
     /// the same where they can.
-    type Views: ExactSizeIterator<Item = Self::View> + DoubleEndedIterator + FusedIterator + Clone;
+    ///
+    /// Placing the explicit `Self: 'collection` bound on `Views` lets an item
+    /// containing a borrow implement `AsView` for every lifetime when its view
+    /// is independent of that borrow.
+    type Views: ExactSizeIterator<Item = Self::View> + DoubleEndedIterator + FusedIterator + Clone
+    where
+        Self: 'collection;
 
     /// Returns a view of self.
     ///
@@ -127,6 +133,42 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+
+    #[test]
+    fn views_of_borrowed_items() {
+        use alloc::borrow::Cow;
+
+        struct Byte<'a>(Cow<'a, u8>);
+
+        impl<'a> IntoOwned<Byte<'a>> for u8 {
+            fn into_owned(self) -> Byte<'a> {
+                Byte(Cow::Owned(self))
+            }
+        }
+
+        impl<'a> AsView<'a> for Byte<'_> {
+            type View = u8;
+            type Views
+                = Map<slice::Iter<'a, Self>, fn(&'a Self) -> u8>
+            where
+                Self: 'a;
+
+            fn as_view(&'a self) -> u8 {
+                *self.0
+            }
+
+            fn views(slice: &'a [Self]) -> Self::Views {
+                slice.iter().map(Self::as_view)
+            }
+        }
+
+        let value = 42;
+        let items = [Some(Byte(Cow::Borrowed(&value))), None];
+        assert_eq!(
+            items.iter_views_range(0..2).collect::<Vec<_>>(),
+            [Some(42), None]
+        );
+    }
 
     #[test]
     #[expect(clippy::perf, clippy::unwrap_used)]

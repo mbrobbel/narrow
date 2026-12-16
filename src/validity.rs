@@ -251,7 +251,10 @@ impl<T: Default + Collection, Storage: Buffer> Default for Validity<T, Storage> 
 
 impl<'collection, T: AsView<'collection>> AsView<'collection> for Option<T> {
     type View = Option<<T as AsView<'collection>>::View>;
-    type Views = Map<slice::Iter<'collection, Self>, fn(&'collection Self) -> Self::View>;
+    type Views
+        = Map<slice::Iter<'collection, Self>, fn(&'collection Self) -> Self::View>
+    where
+        Self: 'collection;
 
     fn as_view(&'collection self) -> Option<<T as AsView<'collection>>::View> {
         self.as_ref().map(AsView::as_view)
