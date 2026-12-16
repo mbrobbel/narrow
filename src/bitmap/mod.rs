@@ -11,13 +11,16 @@ use core::{
     borrow::{Borrow, BorrowMut},
     fmt::{self, Debug},
     iter,
+    ops::Range,
 };
 
 use packed::BitPackedExt;
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
-    collection::{AllocError, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc},
+    collection::{
+        Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc, TryReserveError,
+    },
     length::Length,
 };
 
@@ -580,6 +583,16 @@ impl<Storage: Buffer> Collection for Bitmap<Storage> {
             .map(|byte| byte & (1 << self.bit_index(index)) != 0)
     }
 
+    type OwnedRange<'collection>
+        = BitmapIter<&'collection [u8]>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.iter_range(range)
+    }
+
     type Iter<'collection>
         = <&'collection Self as IntoIterator>::IntoIter
     where
@@ -622,7 +635,7 @@ impl<Storage: Buffer<For<u8>: CollectionAllocIn>> CollectionAllocIn for Bitmap<S
         }
     }
 
-    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, AllocError> {
+    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
         Storage::For::<u8>::try_with_capacity_in(bytes_for_bits(capacity), alloc).map(|buffer| {
             Self {
                 buffer,
@@ -635,7 +648,7 @@ impl<Storage: Buffer<For<u8>: CollectionAllocIn>> CollectionAllocIn for Bitmap<S
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
         alloc: Self::Alloc,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, TryReserveError> {
         let mut bits: usize = 0;
         let buffer = Storage::For::<u8>::try_from_iter_in(
             iter.into_iter()
@@ -668,7 +681,7 @@ impl<Storage: Buffer<For<u8>: CollectionAllocIn>> Bitmap<Storage> {
     pub(crate) fn try_all_set_in(
         bits: usize,
         alloc: <Storage::For<u8> as CollectionAllocIn>::Alloc,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, TryReserveError> {
         let buffer = Storage::For::<u8>::try_from_iter_in(Self::all_set_bytes(bits), alloc)?;
         Ok(Self {
             buffer,
@@ -693,7 +706,7 @@ impl<Storage: Buffer<For<u8>: BorrowMut<[u8]> + CollectionRealloc>> CollectionRe
         self.buffer.allocator()
     }
 
-    fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         if let Some(bits) = additional.checked_sub(self.trailing_bits()) {
             self.buffer.try_reserve(bytes_for_bits(bits))?;
         }
@@ -703,7 +716,7 @@ impl<Storage: Buffer<For<u8>: BorrowMut<[u8]> + CollectionRealloc>> CollectionRe
     fn try_extend<I: IntoIterator<Item = Self::Owned>>(
         &mut self,
         iter: I,
-    ) -> Result<(), AllocError> {
+    ) -> Result<(), TryReserveError> {
         let original_bits = self.bits;
         let mut items = iter.into_iter().fuse();
 
@@ -975,6 +988,21 @@ mod tests {
         assert_eq!(bitmap.view(4), Some(false));
         assert_eq!(bitmap.view(5), Some(true));
         assert_eq!(bitmap.buffer.as_slice(), &[0b1110_1111]);
+    }
+
+    #[test]
+    fn owned_range_uses_logical_bit_indices() {
+        extern crate std;
+        use std::panic::catch_unwind;
+
+        let bitmap = Bitmap::<SliceBuffer>::from_parts(&[0b1000_0000, 0b0000_0010], 6, 5);
+        let mut bits: BitmapIter<&[u8]> = bitmap.iter_owned_range(1..5);
+        assert_eq!(bits.next_back(), Some(true));
+        assert_eq!(bits.collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(bitmap.iter_owned_range(6..6).next(), None);
+        for range in [Range { start: 2, end: 1 }, 0..7, 7..7] {
+            assert!(catch_unwind(|| bitmap.iter_owned_range(range)).is_err());
+        }
     }
 
     #[test]
