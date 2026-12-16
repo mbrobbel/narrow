@@ -2,6 +2,13 @@ use core::{borrow::Borrow, iter::FusedIterator, marker::PhantomData, ops::Range,
 
 use crate::collection::{Collection, owned::IntoOwned, view::AsView};
 
+#[inline]
+pub(super) fn iter_owned<T: for<'any> AsView<'any>>(
+    slice: &[T],
+) -> impl ExactSizeIterator<Item = T> + DoubleEndedIterator + FusedIterator + Clone {
+    slice.iter().map(|value| value.as_view().into_owned())
+}
+
 impl<T: for<'any> AsView<'any>> Collection for &[T] {
     type View<'collection>
         = <T as AsView<'collection>>::View
@@ -14,8 +21,13 @@ impl<T: for<'any> AsView<'any>> Collection for &[T] {
         self.get(index).map(AsView::as_view)
     }
 
-    fn collect_owned_range<B: FromIterator<Self::Owned>>(&self, range: Range<usize>) -> B {
-        self[range].into_iter_owned().collect()
+    #[inline]
+    fn iter_owned_range(
+        &self,
+        range: Range<usize>,
+    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
+    {
+        iter_owned(&self[range])
     }
 
     type Iter<'collection>
@@ -123,12 +135,7 @@ impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice, View: IntoOwned<U>>> SliceInt
     /// Consuming methods delegate to it so they run over the slice iterator
     /// directly, keeping its specializations, such as those of `collect`.
     fn remaining(&self) -> impl Iterator<Item = U> {
-        self.slice
-            .borrow()
-            .get(self.index..)
-            .unwrap_or_default()
-            .iter()
-            .map(|item| item.as_view().into_owned())
+        iter_owned(self.slice.borrow().get(self.index..).unwrap_or_default())
     }
 }
 

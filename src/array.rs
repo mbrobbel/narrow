@@ -1,6 +1,6 @@
 //! Sequences of values with known length all having the same type.
 
-use core::{fmt::Debug, ops::Range};
+use core::{fmt::Debug, iter::FusedIterator, ops::Range};
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
@@ -140,8 +140,13 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
         self.0.view(index)
     }
 
-    fn collect_owned_range<B: FromIterator<Self::Owned>>(&self, range: Range<usize>) -> B {
-        self.0.collect_owned_range(range)
+    #[inline]
+    fn iter_owned_range(
+        &self,
+        range: Range<usize>,
+    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
+    {
+        self.0.iter_owned_range(range)
     }
 
     type Iter<'collection>

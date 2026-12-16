@@ -13,7 +13,7 @@ pub mod vec;
 
 pub mod flatten;
 
-use core::{alloc::AllocError, fmt, ops::Range};
+use core::{alloc::AllocError, fmt, iter::FusedIterator, ops::Range};
 
 use crate::{collection::owned::IntoOwned, length::Length};
 
@@ -74,7 +74,7 @@ pub trait Collection: Length {
         self.view(index).map(IntoOwned::into_owned)
     }
 
-    /// Collects the owned items in `range` in order.
+    /// Iterates over the owned items in `range` in order.
     ///
     /// The default converts each [`Self::view`] into an owned item. Contiguous
     /// collections can copy from a single slice when materializing a list row.
@@ -90,16 +90,19 @@ pub trait Collection: Length {
     /// use narrow::collection::Collection;
     ///
     /// let values = [1, 2, 3];
-    /// assert_eq!(values.collect_owned_range::<Vec<_>>(1..3), [2, 3]);
+    /// assert_eq!(values.iter_owned_range(1..3).collect::<Vec<_>>(), [2, 3]);
     /// ```
-    fn collect_owned_range<B: FromIterator<Self::Owned>>(&self, range: Range<usize>) -> B {
+    #[inline]
+    fn iter_owned_range(
+        &self,
+        range: Range<usize>,
+    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
+    {
         assert!(
             range.start <= range.end && range.end <= self.len(),
             "invalid range"
         );
-        range
-            .map(|index| self.view(index).expect("index in range").into_owned())
-            .collect()
+        range.map(move |index| self.view(index).expect("index in range").into_owned())
     }
 
     /// Iterator over referenced items in this collection.
@@ -505,7 +508,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn collect_owned_range() {
+    fn iter_owned_range() {
         extern crate std;
         use crate::array::Array;
         use alloc::{boxed::Box, rc::Rc, vec};
@@ -514,7 +517,7 @@ pub(crate) mod tests {
         fn check<C: Collection<Owned = Vec<u32>> + RefUnwindSafe>(items: &C, rows: &[Vec<u32>]) {
             for start in 0..=rows.len() {
                 for end in start..=rows.len() {
-                    let copied: Box<[_]> = items.collect_owned_range(start..end);
+                    let copied: Box<[_]> = items.iter_owned_range(start..end).collect();
                     assert_eq!(&*copied, &rows[start..end]);
                 }
             }
@@ -523,7 +526,9 @@ pub(crate) mod tests {
                 0..usize::MAX,
                 usize::MAX..usize::MAX,
             ] {
-                assert!(catch_unwind(|| items.collect_owned_range::<Vec<_>>(range)).is_err());
+                assert!(
+                    catch_unwind(|| items.iter_owned_range(range).collect::<Vec<_>>()).is_err()
+                );
             }
         }
 

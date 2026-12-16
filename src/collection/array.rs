@@ -1,5 +1,5 @@
-use crate::collection::slice::SliceViews;
-use core::{array, ops::Range};
+use crate::collection::slice::{SliceViews, iter_owned};
+use core::{array, iter::FusedIterator, ops::Range};
 
 use crate::collection::{Collection, view::AsView};
 
@@ -15,8 +15,13 @@ impl<T: for<'any> AsView<'any>, const N: usize> Collection for [T; N] {
         self.get(index).map(AsView::as_view)
     }
 
-    fn collect_owned_range<B: FromIterator<Self::Owned>>(&self, range: Range<usize>) -> B {
-        self[range].into_iter_owned().collect()
+    #[inline]
+    fn iter_owned_range(
+        &self,
+        range: Range<usize>,
+    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
+    {
+        iter_owned(&self[range])
     }
 
     type Iter<'collection>

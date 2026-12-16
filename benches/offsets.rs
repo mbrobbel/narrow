@@ -171,6 +171,12 @@ fn main() {
             .map(|item| black_box(item.into_iter_owned().collect::<Vec<u32>>()).len())
             .sum::<usize>()
     });
+    bench("256-value iter_owned collect", || {
+        black_box(&wide)
+            .iter_views()
+            .map(|item| black_box(item.iter_owned().collect::<Vec<u32>>()).len())
+            .sum::<usize>()
+    });
     bench("256-value array iter_views into_owned", || {
         black_box(&wide_array)
             .iter_views()
@@ -183,6 +189,14 @@ fn main() {
         for item in black_box(&wide).iter_views() {
             row.clear();
             row.extend(item.into_iter_owned());
+            black_box(&row);
+        }
+    });
+    bench("256-value iter_owned extend", || {
+        let mut row = Vec::<u32>::with_capacity(WIDE_ITEM_LEN);
+        for item in black_box(&wide).iter_views() {
+            row.clear();
+            row.extend(item.iter_owned());
             black_box(&row);
         }
     });
