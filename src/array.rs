@@ -140,6 +140,10 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
         self.0.view(index)
     }
 
+    fn collect_owned_range<B: FromIterator<Self::Owned>>(&self, range: Range<usize>) -> B {
+        self.0.collect_owned_range(range)
+    }
+
     type Iter<'collection>
         = <T::Memory<Storage> as Collection>::Iter<'collection>
     where
@@ -147,10 +151,6 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
 
     fn iter_views(&self) -> Self::Iter<'_> {
         self.0.iter_views()
-    }
-
-    fn iter_views_range(&self, range: Range<usize>) -> Self::Iter<'_> {
-        self.0.iter_views_range(range)
     }
 
     type IntoIter = <T::Memory<Storage> as Collection>::IntoIter;

@@ -3,9 +3,6 @@
 use core::{
     borrow::BorrowMut,
     fmt::{self, Debug},
-    iter::Map,
-    ops::Range,
-    slice,
 };
 
 use crate::{
@@ -251,18 +248,8 @@ impl<T: Default + Collection, Storage: Buffer> Default for Validity<T, Storage> 
 
 impl<'collection, T: AsView<'collection>> AsView<'collection> for Option<T> {
     type View = Option<<T as AsView<'collection>>::View>;
-    type Views
-        = Map<slice::Iter<'collection, Self>, fn(&'collection Self) -> Self::View>
-    where
-        Self: 'collection;
-
     fn as_view(&'collection self) -> Option<<T as AsView<'collection>>::View> {
         self.as_ref().map(AsView::as_view)
-    }
-
-    fn views(slice: &'collection [Self]) -> Self::Views {
-        let as_view: fn(&'collection Self) -> Self::View = Self::as_view;
-        slice.iter().map(as_view)
     }
 }
 
@@ -274,26 +261,13 @@ impl<T: Collection, Storage: Buffer> Length for Validity<T, Storage> {
     }
 }
 
-/// How validity is stored for the remaining items.
-#[derive(Debug)]
-enum ValidityBits<Bits> {
-    AllValid,
-    Views(Bits),
-    Owned(Bits),
-    /// A bulk skip is in progress or a child panicked before both cursors advanced.
-    Interrupted,
-}
-
 /// Iterator over nullable values.
-///
-/// With an explicit bitmap, [`Iterator::nth`] skips borrowed views and validity
-/// bits together. If a child panics during this bulk skip, iteration stops.
-/// Owned items with a bitmap advance one pair at a time so a panic while
-/// cloning or dropping a skipped item cannot leave the bitmap several items ahead.
 #[derive(Debug)]
 pub struct ValidityIter<Values, Bits> {
+    /// Values returned by the iterator.
     values: Values,
-    bits: ValidityBits<Bits>,
+    /// Explicit validity bits, or [`None`] when every value is valid.
+    bits: Option<Bits>,
 }
 
 impl<Value, Values, Bits> Iterator for ValidityIter<Values, Bits>
@@ -304,54 +278,23 @@ where
     type Item = Option<Value>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let valid = match self.bits {
-            ValidityBits::AllValid => true,
-            ValidityBits::Views(ref mut bits) | ValidityBits::Owned(ref mut bits) => bits.next()?,
-            ValidityBits::Interrupted => return None,
+        let valid = match self.bits.as_mut() {
+            Some(bits) => bits.next()?,
+            None => true,
         };
         self.values.next().map(|value| valid.then_some(value))
-    }
-
-    #[inline]
-    fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        if matches!(self.bits, ValidityBits::AllValid) {
-            return self.values.nth(n).map(Some);
-        }
-
-        // Keep owned items in step with their bits if cloning or dropping panics.
-        // For views, restore the bitmap only after both cursors have advanced.
-        let state = core::mem::replace(&mut self.bits, ValidityBits::Interrupted);
-        let ValidityBits::Views(mut bits) = state else {
-            self.bits = state;
-            return core::iter::from_fn(|| self.next()).nth(n);
-        };
-
-        // Skip only pairs known to exist. Either iterator may end first.
-        let paired = self.values.size_hint().0.min(bits.size_hint().0);
-        let item = paired.checked_sub(1).and_then(|last| {
-            let index = last.min(n);
-            let valid = bits.nth(index)?;
-            let value = self.values.nth(index)?;
-            Some(valid.then_some(value))
-        });
-        self.bits = ValidityBits::Views(bits);
-        if n < paired {
-            return item;
-        }
-        for _ in paired..n {
-            self.next()?;
-        }
-        self.next()
     }
 
     /// Drives the validity bits with their own (fast) `fold`, pulling one
     /// value per bit, instead of calling `next` on both iterators per item.
     fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
-        let mut values = self.values;
-        match self.bits {
-            ValidityBits::Interrupted => init,
-            ValidityBits::AllValid => values.fold(init, |acc, value| f(acc, Some(value))),
-            ValidityBits::Views(bits) | ValidityBits::Owned(bits) => {
+        let Self {
+            mut values,
+            bits: validity,
+        } = self;
+        match validity {
+            None => values.fold(init, |acc, value| f(acc, Some(value))),
+            Some(bits) => {
                 // Like `next`, stop at the first missing value, even if the
                 // values iterator is not fused: once exhausted, stay exhausted.
                 bits.fold((init, false), |(acc, exhausted), valid| match (!exhausted)
@@ -367,19 +310,17 @@ where
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let bit_hint = match self.bits {
-            ValidityBits::AllValid => return self.values.size_hint(),
-            ValidityBits::Interrupted => return (0, Some(0)),
-            ValidityBits::Views(ref bits) | ValidityBits::Owned(ref bits) => bits.size_hint(),
-        };
         let values = self.values.size_hint();
-        (
-            values.0.min(bit_hint.0),
-            values
-                .1
-                .zip(bit_hint.1)
-                .map(|(value_count, bit_count)| value_count.min(bit_count)),
-        )
+        self.bits.as_ref().map_or(values, |bits_iter| {
+            let bit_hint = bits_iter.size_hint();
+            (
+                values.0.min(bit_hint.0),
+                values
+                    .1
+                    .zip(bit_hint.1)
+                    .map(|(value_count, bit_count)| value_count.min(bit_count)),
+            )
+        })
     }
 }
 
@@ -388,6 +329,12 @@ where
     Values: ExactSizeIterator<Item = Value>,
     Bits: ExactSizeIterator<Item = bool>,
 {
+    fn len(&self) -> usize {
+        self.bits.as_ref().map_or_else(
+            || self.values.len(),
+            |bits| self.values.len().min(bits.len()),
+        )
+    }
 }
 
 impl<'collection, T: Collection, Storage: Buffer> IntoIterator
@@ -402,12 +349,7 @@ impl<'collection, T: Collection, Storage: Buffer> IntoIterator
     fn into_iter(self) -> Self::IntoIter {
         ValidityIter {
             values: self.collection.iter_views(),
-            bits: self
-                .bitmap
-                .as_ref()
-                .map_or(ValidityBits::AllValid, |bitmap| {
-                    ValidityBits::Views(bitmap.iter_views())
-                }),
+            bits: self.bitmap.as_ref().map(IntoIterator::into_iter),
         }
     }
 }
@@ -421,9 +363,7 @@ impl<T: Collection, Storage: Buffer> IntoIterator for Validity<T, Storage> {
     fn into_iter(self) -> Self::IntoIter {
         ValidityIter {
             values: self.collection.into_iter_owned(),
-            bits: self.bitmap.map_or(ValidityBits::AllValid, |bitmap| {
-                ValidityBits::Owned(bitmap.into_iter_owned())
-            }),
+            bits: self.bitmap.map(Collection::into_iter_owned),
         }
     }
 }
@@ -452,18 +392,6 @@ impl<T: Collection, Storage: Buffer> Collection for Validity<T, Storage> {
 
     fn iter_views(&self) -> Self::Iter<'_> {
         <&Self as IntoIterator>::into_iter(self)
-    }
-
-    fn iter_views_range(&self, range: Range<usize>) -> Self::Iter<'_> {
-        ValidityIter {
-            values: self.collection.iter_views_range(range.clone()),
-            bits: self
-                .bitmap
-                .as_ref()
-                .map_or(ValidityBits::AllValid, |bitmap| {
-                    ValidityBits::Views(bitmap.iter_views_range(range))
-                }),
-        }
     }
 
     type IntoIter = <Self as IntoIterator>::IntoIter;
@@ -704,115 +632,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::{collection::clamp_range, fixed_size::FixedSize};
+    use crate::fixed_size::FixedSize;
 
     #[test]
-    fn iter_nth_delegates_to_both_iterators() {
-        struct NthOnly<I>(I);
-
-        impl<I: Iterator> Iterator for NthOnly<I> {
-            type Item = I::Item;
-
-            fn next(&mut self) -> Option<Self::Item> {
-                panic!("expected a direct skip")
-            }
-
-            fn nth(&mut self, n: usize) -> Option<Self::Item> {
-                self.0.nth(n)
-            }
-
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                self.0.size_hint()
-            }
-        }
-
-        let mut iter = ValidityIter {
-            values: NthOnly(0..6),
-            bits: ValidityBits::Views(NthOnly([true, false, false, true, true, true].into_iter())),
-        };
-        assert_eq!(iter.nth(1), Some(None));
-        assert_eq!(iter.nth(1), Some(Some(3)));
-        assert_eq!(iter.size_hint(), (2, Some(2)));
-        let mut all_valid = ValidityIter::<_, iter::Empty<bool>> {
-            values: NthOnly(0..6),
-            bits: ValidityBits::AllValid,
-        };
-        assert_eq!(all_valid.nth(4), Some(Some(4)));
-    }
-
-    #[test]
-    fn iter_nth_panic_does_not_expose_null_placeholder() {
-        extern crate std;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
-        #[derive(Debug, PartialEq)]
-        struct Item(u8);
-
-        impl Clone for Item {
-            fn clone(&self) -> Self {
-                assert_ne!(self.0, 1);
-                Self(self.0)
-            }
-        }
-
-        let rows = [[Item(1)], [Item(99)], [Item(3)], [Item(4)]];
-        let bitmap = Bitmap::<VecBuffer>::from_iter([true, false, true, true]);
-        let mut iter = Validity::from_parts(&rows[..], bitmap).into_iter_owned();
-        assert!(catch_unwind(AssertUnwindSafe(|| iter.nth(2))).is_err());
-        assert_eq!(iter.next(), Some(None));
-        assert_eq!(iter.next(), Some(Some([Item(3)])));
-    }
-
-    #[test]
-    fn iter_nth_stops_after_interrupted_view_skip() {
-        extern crate std;
-        use crate::collection::owned::IntoOwned;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
-        struct Item(u16);
-
-        impl IntoOwned<Item> for u16 {
-            fn into_owned(self) -> Item {
-                Item(self)
-            }
-        }
-
-        impl<'a> AsView<'a> for Item {
-            type View = u16;
-            type Views = Map<slice::Iter<'a, Self>, fn(&'a Self) -> u16>;
-
-            fn as_view(&'a self) -> u16 {
-                assert_ne!(self.0, 1);
-                self.0
-            }
-
-            fn views(slice: &'a [Self]) -> Self::Views {
-                slice.iter().map(Self::as_view)
-            }
-        }
-
-        let rows = [Item(1), Item(99), Item(3), Item(4)];
-        let bitmap = Bitmap::<VecBuffer>::from_iter([true, false, true, true]);
-        let validity = Validity::from_parts(rows, bitmap);
-        for mut iter in [validity.iter_views(), validity.iter_views_range(0..4)] {
-            assert!(catch_unwind(AssertUnwindSafe(|| iter.nth(2))).is_err());
-            assert_eq!(iter.len(), 0);
-            assert_eq!(iter.next(), None);
-            assert_eq!(iter.nth(1), None);
-            assert_eq!(iter.fold(0, |count, _| count + 1), 0);
-        }
-    }
-
-    #[test]
-    fn iter_fold_and_nth_match_next() {
-        fn remaining<B: ExactSizeIterator>(bits: &ValidityBits<B>) -> Option<usize> {
-            match *bits {
-                ValidityBits::Views(ref iter) => Some(iter.len()),
-                ValidityBits::AllValid => None,
-                _ => panic!("unexpected iterator state"),
-            }
-        }
-
+    fn iter_fold_matches_next() {
         let bits = [
             true, false, true, true, false, false, true, true, true, false,
         ];
@@ -822,9 +645,7 @@ mod tests {
                 for bitmap in [Some(&explicit), None] {
                     let make = || ValidityIter {
                         values: 0..values_len,
-                        bits: bitmap.map_or(ValidityBits::AllValid, |validity| {
-                            ValidityBits::Views(validity.iter_views())
-                        }),
+                        bits: bitmap.map(IntoIterator::into_iter),
                     };
                     // A `for` loop drives the iterator with `next`.
                     let mut expected = Vec::new();
@@ -837,40 +658,26 @@ mod tests {
                     });
                     assert_eq!(folded, expected);
                     assert_eq!(make().flatten().count(), expected.iter().flatten().count());
-                    for n in (0..=expected.len()).chain([usize::MAX]) {
-                        let mut actual = make();
-                        let mut reference = make();
-                        let item = iter::from_fn(|| reference.next()).nth(n);
-                        assert_eq!(actual.nth(n), item);
-                        assert_eq!(actual.len(), reference.len());
-                        assert_eq!(actual.values, reference.values);
-                        assert_eq!(remaining(&actual.bits), remaining(&reference.bits));
-                        assert!(actual.eq(reference));
-                    }
                 }
             }
         }
     }
 
     #[test]
-    fn iter_fold_and_nth_stop_at_first_missing_value() {
+    fn iter_fold_stops_at_first_missing_value() {
         // A non-fused values iterator that yields again after `None`.
-        let mut source = [None, Some(2)].into_iter();
-        let values = iter::once(1).chain(iter::from_fn(move || source.next().flatten()));
+        let mut source = [Some(1), None, Some(2)].into_iter();
+        let values = iter::from_fn(move || source.next().flatten());
         let bitmap = Bitmap::<VecBuffer>::from_iter([true; 3]);
-        let make = || ValidityIter {
-            values: values.clone(),
-            bits: ValidityBits::Views(bitmap.iter_views()),
-        };
-        let folded = make().fold(Vec::new(), |mut acc, item| {
+        let folded = ValidityIter {
+            values,
+            bits: Some(bitmap.iter_views()),
+        }
+        .fold(Vec::new(), |mut acc, item| {
             acc.push(item);
             acc
         });
         assert_eq!(folded, [Some(1)]);
-
-        let mut iter = make();
-        assert_eq!(iter.nth(2), None);
-        assert_eq!(iter.next(), Some(Some(2)));
     }
 
     /// Non-default allocator handle used to verify lazy bitmap allocation.
@@ -924,12 +731,6 @@ mod tests {
 
         fn iter_views(&self) -> Self::Iter<'_> {
             self.values.iter().copied()
-        }
-
-        fn iter_views_range(&self, range: Range<usize>) -> Self::Iter<'_> {
-            self.values[clamp_range(range, self.values.len())]
-                .iter()
-                .copied()
         }
 
         type IntoIter = alloc::vec::IntoIter<T>;
@@ -1271,9 +1072,6 @@ mod tests {
         // Only the prefix committed before this extension remains visible.
         assert_eq!(validity.len(), 2);
         assert_eq!(validity.view(2), None);
-        // The values pushed before the panic remain beyond the bitmap.
-        assert_eq!(validity.collection.len(), 4);
-        crate::collection::tests::assert_iter_views_range(&validity);
 
         validity.extend([Some(5)]);
         assert_eq!(
@@ -1301,10 +1099,6 @@ mod tests {
 
         assert_eq!(validity.len(), VALIDITY_CHUNK);
         assert_eq!(validity.view(0), Some(Some(0)));
-        assert_eq!(validity.collection.len(), VALIDITY_CHUNK + 2);
-        let tail = validity.iter_views_range(VALIDITY_CHUNK - 1..VALIDITY_CHUNK + 2);
-        assert_eq!(tail.len(), 1);
-        assert_eq!(tail.collect::<Vec<_>>(), [Some(VALIDITY_CHUNK - 1)]);
         assert_eq!(
             validity.view(VALIDITY_CHUNK - 1),
             Some(Some(VALIDITY_CHUNK - 1))

@@ -60,6 +60,7 @@ fn main() {
         })
         .collect::<Vec<Vec<u32>>>();
     let wide = wide_lists.iter().cloned().collect::<Offsets<Vec<u32>>>();
+    let wide_array = wide_lists.iter().cloned().collect::<Array<Vec<u32>>>();
     let wide_nullable = wide_lists
         .iter()
         .enumerate()
@@ -169,6 +170,21 @@ fn main() {
             .iter_views()
             .map(|item| black_box(item.into_iter_owned().collect::<Vec<u32>>()).len())
             .sum::<usize>()
+    });
+    bench("256-value array iter_views into_owned", || {
+        black_box(&wide_array)
+            .iter_views()
+            .map(IntoOwned::<Vec<u32>>::into_owned)
+            .map(|item| black_box(item).len())
+            .sum::<usize>()
+    });
+    bench("256-value into_iter_owned extend", || {
+        let mut row = Vec::<u32>::with_capacity(WIDE_ITEM_LEN);
+        for item in black_box(&wide).iter_views() {
+            row.clear();
+            row.extend(item.into_iter_owned());
+            black_box(&row);
+        }
     });
     bench("short into_iter_owned collect", || {
         black_box(&offsets)
