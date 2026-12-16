@@ -2,8 +2,9 @@ extern crate alloc;
 
 use crate::collection::slice::SliceViews;
 use alloc::{boxed::Box, vec::Vec};
+use core::ops::Range;
 
-use crate::collection::{AllocError, Collection, CollectionAllocIn, view::AsView};
+use crate::collection::{Collection, CollectionAllocIn, TryReserveError, view::AsView};
 
 impl<T: for<'any> AsView<'any>> Collection for Box<[T]> {
     type View<'collection>
@@ -15,6 +16,16 @@ impl<T: for<'any> AsView<'any>> Collection for Box<[T]> {
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
         self.get(index).map(AsView::as_view)
+    }
+
+    type OwnedRange<'collection>
+        = <T as AsView<'collection>>::SliceOwned
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        T::slice_owned(&self[range])
     }
 
     type Iter<'collection>
@@ -44,14 +55,14 @@ impl<T: for<'any> AsView<'any>> CollectionAllocIn for Box<[T]> {
         iter.into_iter().collect::<Vec<_>>().into_boxed_slice()
     }
 
-    fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, AllocError> {
+    fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, TryReserveError> {
         <Vec<T> as CollectionAllocIn>::try_with_capacity_in(capacity, ()).map(Vec::into_boxed_slice)
     }
 
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
         (): Self::Alloc,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, TryReserveError> {
         <Vec<T> as CollectionAllocIn>::try_from_iter_in(iter, ()).map(Vec::into_boxed_slice)
     }
 }

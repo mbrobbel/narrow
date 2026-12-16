@@ -1,11 +1,11 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::fmt::Debug;
+use core::{fmt::Debug, ops::Range};
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
-    collection::{AllocError, Collection, CollectionAllocIn, CollectionRealloc},
+    collection::{Collection, CollectionAllocIn, CollectionRealloc, TryReserveError},
     layout::{ArrayItem, MemoryLayout},
     length::Length,
     nullability::{NonNullable, Nullability},
@@ -165,6 +165,13 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Coll
         self.0.view(index)
     }
 
+    type OwnedRange<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::OwnedRange<'collection> where Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.0.iter_owned_range(range)
+    }
+
     type Iter<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::Iter<'collection>
     where
         Self: 'collection;
@@ -201,7 +208,7 @@ where
         >::from_iter_in(iter, alloc))
     }
 
-    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, AllocError> {
+    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
         Nulls::Collection::<
             Offsets<T::Memory<Storage>, OffsetItem, Storage>,
             Storage,
@@ -212,7 +219,7 @@ where
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
         alloc: Self::Alloc,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, TryReserveError> {
         Nulls::Collection::<
             Offsets<T::Memory<Storage>, OffsetItem, Storage>,
             Storage,
@@ -230,14 +237,14 @@ where
         self.0.allocator()
     }
 
-    fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         self.0.try_reserve(additional)
     }
 
     fn try_extend<I: IntoIterator<Item = Self::Owned>>(
         &mut self,
         iter: I,
-    ) -> Result<(), AllocError> {
+    ) -> Result<(), TryReserveError> {
         self.0.try_extend(iter)
     }
 

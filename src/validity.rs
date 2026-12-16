@@ -3,13 +3,16 @@
 use core::{
     borrow::BorrowMut,
     fmt::{self, Debug},
+    ops::Range,
 };
 
 use crate::{
     bitmap::{Bitmap, BitmapBuilder, ValidityBitmap},
     buffer::{Buffer, VecBuffer},
     collection::{
-        AllocError, ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
+        ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
+        IndexedOwnedRange, TryReserveError,
+        slice::{SliceOwnedRange, slice_owned},
         view::AsView,
     },
     length::Length,
@@ -248,8 +251,18 @@ impl<T: Default + Collection, Storage: Buffer> Default for Validity<T, Storage> 
 
 impl<'collection, T: AsView<'collection>> AsView<'collection> for Option<T> {
     type View = Option<<T as AsView<'collection>>::View>;
-    fn as_view(&'collection self) -> Option<<T as AsView<'collection>>::View> {
+
+    fn as_view(&'collection self) -> Self::View {
         self.as_ref().map(AsView::as_view)
+    }
+
+    type SliceOwned
+        = SliceOwnedRange<'collection, Self>
+    where
+        Self: 'collection;
+
+    fn slice_owned(slice: &'collection [Self]) -> Self::SliceOwned {
+        slice_owned(slice)
     }
 }
 
@@ -385,6 +398,16 @@ impl<T: Collection, Storage: Buffer> Collection for Validity<T, Storage> {
         })
     }
 
+    type OwnedRange<'collection>
+        = IndexedOwnedRange<'collection, Self>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.indexed_owned_range(range)
+    }
+
     type Iter<'collection>
         = <&'collection Self as IntoIterator>::IntoIter
     where
@@ -423,7 +446,7 @@ impl<
     /// Returns the collection and its bitmap, first trying to materialize an
     /// explicit all-valid bitmap with the collection's allocator if there is
     /// none.
-    fn try_materialized_mut(&mut self) -> Result<(&mut T, &mut Bitmap<Storage>), AllocError> {
+    fn try_materialized_mut(&mut self) -> Result<(&mut T, &mut Bitmap<Storage>), TryReserveError> {
         let &mut Self {
             ref mut collection,
             ref mut bitmap,
@@ -447,8 +470,10 @@ impl<
         let (capacity, _) = items.size_hint();
         let mut validity = BitmapBuilder::<Storage>::with_capacity_in(capacity, Default::default());
         let collection = items
-            .inspect(|opt| validity.push(opt.is_some()))
-            .map(Option::unwrap_or_default)
+            .map(|opt| {
+                validity.push(opt.is_some());
+                opt.unwrap_or_default()
+            })
             .collect();
         Self {
             collection,
@@ -486,16 +511,11 @@ impl<
         loop {
             let mut validity = [false; VALIDITY_CHUNK];
             let mut count: usize = 0;
-            collection.extend(
-                items
-                    .by_ref()
-                    .take(VALIDITY_CHUNK)
-                    .inspect(|opt| {
-                        validity[count] = opt.is_some();
-                        count = count.strict_add(1);
-                    })
-                    .map(Option::unwrap_or_default),
-            );
+            collection.extend(items.by_ref().take(VALIDITY_CHUNK).map(|opt| {
+                validity[count] = opt.is_some();
+                count = count.strict_add(1);
+                opt.unwrap_or_default()
+            }));
             bitmap.extend(validity.iter().take(count));
             if count < VALIDITY_CHUNK {
                 break;
@@ -525,9 +545,10 @@ impl<
         let (capacity, _) = items.size_hint();
         let mut validity = BitmapBuilder::<Storage>::with_capacity_in(capacity, alloc.clone());
         let collection = T::from_iter_in(
-            items
-                .inspect(|item| validity.push(item.is_some()))
-                .map(Option::unwrap_or_default),
+            items.map(|item| {
+                validity.push(item.is_some());
+                item.unwrap_or_default()
+            }),
             alloc,
         );
         Self {
@@ -536,7 +557,7 @@ impl<
         }
     }
 
-    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, AllocError> {
+    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
         let collection = T::try_with_capacity_in(capacity, alloc.clone())?;
         let bitmap = Bitmap::<Storage>::try_with_capacity_in(capacity, alloc)?;
         Ok(Self {
@@ -548,7 +569,7 @@ impl<
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
         alloc: Self::Alloc,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, TryReserveError> {
         let items = iter.into_iter();
         let (capacity, _) = items.size_hint();
         let mut validity = Self::try_with_capacity_in(capacity, alloc)?;
@@ -566,7 +587,7 @@ impl<
         self.collection.allocator()
     }
 
-    fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         let (collection, bitmap) = self.try_materialized_mut()?;
         collection.try_reserve(additional)?;
         bitmap.try_reserve(additional)
@@ -575,7 +596,7 @@ impl<
     fn try_extend<I: IntoIterator<Item = Self::Owned>>(
         &mut self,
         iter: I,
-    ) -> Result<(), AllocError> {
+    ) -> Result<(), TryReserveError> {
         let len = self.len();
         let mut items = iter.into_iter();
         let (collection, bitmap) = self.try_materialized_mut()?;
@@ -589,14 +610,11 @@ impl<
         loop {
             let mut validity = [false; VALIDITY_CHUNK];
             let mut count: usize = 0;
-            let values = items
-                .by_ref()
-                .take(VALIDITY_CHUNK)
-                .inspect(|item| {
-                    validity[count] = item.is_some();
-                    count = count.strict_add(1);
-                })
-                .map(Option::unwrap_or_default);
+            let values = items.by_ref().take(VALIDITY_CHUNK).map(|item| {
+                validity[count] = item.is_some();
+                count = count.strict_add(1);
+                item.unwrap_or_default()
+            });
             let extended = collection
                 .try_extend(values)
                 .and_then(|()| bitmap.try_extend(validity.into_iter().take(count)));
@@ -687,7 +705,11 @@ mod tests {
 
     /// Non-default allocator handle used to verify lazy bitmap allocation.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    struct TestAllocator(u8);
+    enum TestAllocator {
+        Growable,
+        RejectExtensions,
+        RejectMutation,
+    }
 
     /// Buffer whose collections retain a [`TestAllocator`].
     #[derive(Clone, Copy, Debug, Default)]
@@ -714,6 +736,7 @@ mod tests {
 
     impl<T> BorrowMut<[T]> for TestCollection<T> {
         fn borrow_mut(&mut self) -> &mut [T] {
+            assert_ne!(self.allocator, TestAllocator::RejectMutation);
             &mut self.values
         }
     }
@@ -727,6 +750,15 @@ mod tests {
 
         fn view(&self, index: usize) -> Option<Self::View<'_>> {
             self.values.get(index).copied()
+        }
+
+        type OwnedRange<'collection>
+            = Self::Iter<'collection>
+        where
+            Self: 'collection;
+
+        fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+            self.values[range].iter().copied()
         }
 
         type Iter<'collection>
@@ -774,16 +806,16 @@ mod tests {
         fn try_with_capacity_in(
             capacity: usize,
             allocator: Self::Alloc,
-        ) -> Result<Self, AllocError> {
+        ) -> Result<Self, TryReserveError> {
             let mut values = Vec::new();
-            values.try_reserve_exact(capacity).map_err(|_| AllocError)?;
+            crate::collection::vec::try_reserve_exact(&mut values, capacity)?;
             Ok(Self { values, allocator })
         }
 
         fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
             iter: I,
             allocator: Self::Alloc,
-        ) -> Result<Self, AllocError> {
+        ) -> Result<Self, TryReserveError> {
             let items = iter.into_iter();
             let (capacity, _) = items.size_hint();
             let mut collection = Self::try_with_capacity_in(capacity, allocator)?;
@@ -794,6 +826,7 @@ mod tests {
 
     impl<T: FixedSize> Extend<T> for TestCollection<T> {
         fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            assert_ne!(self.allocator, TestAllocator::RejectExtensions);
             self.values.extend(iter);
         }
     }
@@ -803,14 +836,17 @@ mod tests {
             self.allocator.clone()
         }
 
-        fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-            self.values.try_reserve(additional).map_err(|_| AllocError)
+        fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            crate::collection::vec::try_reserve(&mut self.values, additional)
         }
 
         fn try_extend<I: IntoIterator<Item = Self::Owned>>(
             &mut self,
             iter: I,
-        ) -> Result<(), AllocError> {
+        ) -> Result<(), TryReserveError> {
+            if self.allocator == TestAllocator::RejectExtensions {
+                return Err(core::alloc::AllocError.into());
+            }
             let items = iter.into_iter();
             let (additional, _) = items.size_hint();
             self.try_reserve(additional)?;
@@ -909,7 +945,7 @@ mod tests {
 
     #[test]
     fn materializes_with_the_collection_allocator() {
-        let allocator = TestAllocator(7);
+        let allocator = TestAllocator::Growable;
         let collection = TestCollection::from_iter_in([1_i32, 2], allocator.clone());
         let mut validity = Validity::<_, TestBuffer>::from_collection(collection);
 
@@ -917,6 +953,58 @@ mod tests {
 
         let (_, bitmap) = validity.into_parts();
         assert_eq!(bitmap.expect("materialized bitmap").allocator(), allocator);
+    }
+
+    #[test]
+    fn empty_extend_leaves_validity_bytes_untouched() {
+        for len in [3, 8] {
+            let bytes = TestCollection::from_iter_in([u8::MAX], TestAllocator::RejectMutation);
+            let mut bitmap = Bitmap::<TestBuffer>::from_parts(bytes, len, 0);
+            bitmap.extend(iter::empty::<bool>());
+            bitmap.try_extend([]).expect("no storage needed");
+            assert_eq!(bitmap.len(), len);
+        }
+    }
+
+    #[test]
+    fn extend_reuses_validity_bytes() {
+        let values = TestCollection::from_iter_in([1_i32; 16], TestAllocator::Growable);
+        let bitmap =
+            Bitmap::<TestBuffer>::from_iter_in([true; 16], TestAllocator::RejectExtensions);
+        let mut validity = Validity::from_parts(values, bitmap);
+        validity.truncate(3);
+        validity.extend([None; 5]);
+        validity.try_extend([None; 8]).expect("already allocated");
+        assert_eq!(validity.len(), 16);
+        assert!(validity.iter_views().skip(3).all(|value| value.is_none()));
+    }
+
+    #[test]
+    fn bitmap_reuses_spare_bytes_after_failed_growth() {
+        let bytes = TestCollection::from_iter_in([u8::MAX; 2], TestAllocator::RejectExtensions);
+        let mut bitmap = Bitmap::<TestBuffer>::from_parts(bytes, 16, 0);
+        bitmap.truncate(3);
+
+        // A failed append after filling the partial byte and overwriting the
+        // spare byte must preserve the original three bits.
+        // The first bit requiring growth is enough to detect the failure.
+        let bits = iter::repeat_n(false, 14)
+            .chain(iter::once_with(|| panic!("read past failed append")))
+            .filter(|_| true);
+        assert_eq!(
+            bitmap.try_extend(bits),
+            Err(TryReserveError::AllocError(core::alloc::AllocError))
+        );
+        assert_eq!(bitmap.iter_views().collect::<Vec<_>>(), [true; 3]);
+
+        // No storage extension is needed if the remaining bits fit.
+        bitmap.extend([false; 5].into_iter().filter(|_| true));
+        bitmap
+            .try_extend([false; 8].into_iter().filter(|_| true))
+            .expect("already allocated");
+        let (buffer, len, _) = bitmap.into_parts();
+        assert_eq!(len, 16);
+        assert_eq!(buffer.values, [0b111, 0]);
     }
 
     #[test]
@@ -984,6 +1072,77 @@ mod tests {
         validity.extend(input.clone());
         assert_eq!(validity.len(), input.len());
         assert_eq!(validity.iter_views().collect::<Vec<_>>(), input);
+    }
+
+    #[test]
+    fn build_paths_match_input_at_chunk_boundaries() {
+        for len in [
+            0,
+            1,
+            VALIDITY_CHUNK - 1,
+            VALIDITY_CHUNK,
+            VALIDITY_CHUNK + 1,
+            2 * VALIDITY_CHUNK,
+        ] {
+            for nulls in [false, true] {
+                let input = (0..len)
+                    .map(|index| (!nulls || index % 3 != 0).then_some(index))
+                    .collect::<Vec<_>>();
+                // A `Range` adapter is `TrustedLen`; `filter` is not.
+                let trusted = || (0..len).map(|index| input[index]);
+                let untrusted = || input.iter().copied().filter(|_| true);
+                let check = |validity: Validity<Vec<usize>>| {
+                    assert_eq!(validity.iter_views().collect::<Vec<_>>(), input);
+                };
+
+                check(trusted().collect());
+                check(untrusted().collect());
+                check(Validity::from_iter_in(trusted(), ()));
+                check(Validity::from_iter_in(untrusted(), ()));
+                check(Validity::try_from_iter_in(trusted(), ()).expect("allocates"));
+                check(Validity::try_from_iter_in(untrusted(), ()).expect("allocates"));
+
+                let extended = |f: &dyn Fn(&mut Validity<Vec<usize>>)| {
+                    let mut validity = Validity::default();
+                    f(&mut validity);
+                    validity
+                };
+                check(extended(&|validity| validity.extend(trusted())));
+                check(extended(&|validity| validity.extend(untrusted())));
+                check(extended(&|validity| {
+                    validity.try_extend(trusted()).expect("allocates");
+                }));
+                check(extended(&|validity| {
+                    validity.try_extend(untrusted()).expect("allocates");
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn extend_trusted_len_panic_preserves_committed_chunks() {
+        extern crate std;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let mut validity = Validity::<Vec<usize>>::default();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                validity.extend((0..(VALIDITY_CHUNK + 3)).map(|index| {
+                    assert!(index != VALIDITY_CHUNK + 2, "boom");
+                    Some(index)
+                }));
+            }))
+            .is_err()
+        );
+
+        assert_eq!(validity.len(), VALIDITY_CHUNK);
+        validity.extend([None]);
+        assert_eq!(validity.len(), VALIDITY_CHUNK + 1);
+        assert_eq!(
+            validity.view(VALIDITY_CHUNK - 1),
+            Some(Some(VALIDITY_CHUNK - 1))
+        );
+        assert_eq!(validity.view(VALIDITY_CHUNK), Some(None));
     }
 
     #[test]
