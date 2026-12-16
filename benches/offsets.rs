@@ -11,7 +11,7 @@ use narrow::{
     array::Array,
     collection::{Collection, owned::IntoOwned},
     length::Length,
-    offset::Offsets,
+    offset::{Offset, Offsets},
 };
 
 /// Number of variable-length items in each benchmarked collection.
@@ -34,6 +34,26 @@ fn item_len(index: usize) -> usize {
 /// Deterministic, irregular item length between 64 and 191.
 fn long_item_len(index: usize) -> usize {
     64 + (index.wrapping_mul(0x9e37_79b9) >> 11 & 0x7f)
+}
+
+/// Benchmarks validating `len` offsets of type `O` in
+/// [`Offsets::try_from_parts`], round-tripping the parts to avoid allocations.
+fn bench_try_from_parts<O: Offset>(name: &str, len: usize) {
+    let offsets = (0..len)
+        .scan(0, |end, index| {
+            let start = *end;
+            *end += item_len(index);
+            Some(O::try_from(start).expect("offset fits"))
+        })
+        .collect::<Vec<O>>();
+    let data = vec![0_u8; offsets.last().map_or(0, |&last| last.as_usize())];
+    let mut parts = Some((data, offsets));
+    bench(name, || {
+        let (data, offsets) = parts.take().expect("parts");
+        let offsets = Offsets::<Vec<u8>, O>::try_from_parts(black_box(data), black_box(offsets))
+            .expect("valid offsets");
+        parts = Some(offsets.into_parts());
+    });
 }
 
 fn main() {
@@ -258,4 +278,9 @@ fn main() {
             .into_iter_owned()
             .collect::<Vec<Vec<u32>>>()
     });
+
+    for (len, label) in [(1 << 10, "1Ki"), (1 << 16, "64Ki"), (1 << 22, "4Mi")] {
+        bench_try_from_parts::<i32>(&format!("offsets try_from_parts i32 {label}"), len);
+        bench_try_from_parts::<i64>(&format!("offsets try_from_parts i64 {label}"), len);
+    }
 }

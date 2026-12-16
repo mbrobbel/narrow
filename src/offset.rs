@@ -249,6 +249,7 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> Offsets<T, OffsetIte
     /// let values = Offsets::<Vec<i32>>::try_from_parts(vec![1, 2, 3], vec![0, 2, 3]).unwrap();
     /// assert_eq!(values.owned(0), Some(vec![1, 2]));
     /// ```
+    #[inline]
     pub fn try_from_parts(
         data: T,
         offsets: Storage::For<OffsetItem>,
@@ -305,10 +306,14 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> Offsets<T, OffsetIte
 
     /// Checks the invariants shared by [`Offsets::try_from_parts`] and
     /// [`Offsets::from_parts`].
+    #[inline]
     fn validate(data: &T, offsets: &Storage::For<OffsetItem>) -> Result<(), OffsetsError> {
+        /// Number of adjacent pairs checked per block.
+        const BLOCK: usize = 1024;
+
         let zero = OffsetItem::default();
-        let mut iter = offsets.borrow().iter().copied().enumerate();
-        let (_, first) = iter.next().ok_or(OffsetsError::Empty)?;
+        let slice = offsets.borrow();
+        let (&first, rest) = slice.split_first().ok_or(OffsetsError::Empty)?;
         if first < zero {
             return Err(OffsetsError::Negative { index: 0 });
         }
@@ -317,19 +322,26 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> Offsets<T, OffsetIte
                 first: first.into(),
             });
         }
-        // Offsets start at zero and never decrease, so only an offset smaller
-        // than its predecessor can be negative.
-        let last = iter.try_fold(first, |previous, (index, current)| {
-            if current < previous {
-                Err(if current < zero {
-                    OffsetsError::Negative { index }
-                } else {
-                    OffsetsError::NonMonotonic { index }
-                })
-            } else {
-                Ok(current)
+
+        // The shifted slices pair each offset with its predecessor, including
+        // across block boundaries. Only rescan the first failing block.
+        let blocks = slice.chunks(BLOCK).zip(rest.chunks(BLOCK));
+        for (block, (previous, current)) in blocks.enumerate() {
+            if Self::block_is_sorted(previous, current) {
+                continue;
             }
-        })?;
+            for (i, (&a, &b)) in previous.iter().zip(current).enumerate() {
+                if b < a {
+                    let index = block.strict_mul(BLOCK).strict_add(i).strict_add(1);
+                    return Err(if b < zero {
+                        OffsetsError::Negative { index }
+                    } else {
+                        OffsetsError::NonMonotonic { index }
+                    });
+                }
+            }
+        }
+        let last = rest.last().copied().unwrap_or(first);
         let data_len = data.len();
         if last.try_into().is_ok_and(|end: usize| end <= data_len) {
             Ok(())
@@ -338,6 +350,26 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> Offsets<T, OffsetIte
                 last: last.into(),
                 data: data_len,
             })
+        }
+    }
+
+    /// Checks adjacent pairs without short-circuiting so the loop can vectorize.
+    #[inline]
+    fn block_is_sorted(previous: &[OffsetItem], current: &[OffsetItem]) -> bool {
+        let pairs = previous.iter().zip(current);
+        if OffsetItem::SIZE == i32::SIZE {
+            // Starting at zero, the first negative offset is also a decrease.
+            pairs
+                .map(|(a, b)| a <= b)
+                .fold(true, core::ops::BitAnd::bitand)
+        } else {
+            // Some targets lack packed i64 comparisons. Differences between
+            // non-negative offsets fit in i64, so a sign bit in either an
+            // offset or a difference flags an invalid block.
+            pairs.fold(0_i64, |flags, (&a, &b)| {
+                let next: i64 = b.into();
+                flags | next | next.wrapping_sub(a.into())
+            }) >= 0
         }
     }
 
@@ -1245,6 +1277,147 @@ mod tests {
                 data: 0
             }
         );
+    }
+
+    /// Validates offsets one at a time, returning the first error.
+    fn validate_scalar<O: Offset>(data_len: usize, offsets: &[O]) -> Result<(), OffsetsError> {
+        let zero = O::default();
+        let (&first, rest) = offsets.split_first().ok_or(OffsetsError::Empty)?;
+        if first < zero {
+            return Err(OffsetsError::Negative { index: 0 });
+        }
+        if first != zero {
+            return Err(OffsetsError::NonZeroFirst {
+                first: first.into(),
+            });
+        }
+        let mut last = first;
+        for (index, &current) in (1..).zip(rest) {
+            if current < last {
+                return Err(if current < zero {
+                    OffsetsError::Negative { index }
+                } else {
+                    OffsetsError::NonMonotonic { index }
+                });
+            }
+            last = current;
+        }
+        if last.try_into().is_ok_and(|end: usize| end <= data_len) {
+            Ok(())
+        } else {
+            Err(OffsetsError::OutOfBounds {
+                last: last.into(),
+                data: data_len,
+            })
+        }
+    }
+
+    /// Runs [`check_validate_lengths`] for lengths around block boundaries.
+    fn check_validate<O: Offset + Debug + TryFrom<i64>>(changes: &[(usize, i64)]) {
+        check_validate_lengths::<O>(
+            [1, 2, 3, 1023, 1024, 1025, 1026, 2047, 2048, 2049, 3000],
+            |_| changes.to_vec(),
+        );
+    }
+
+    /// Checks that [`Offsets::try_from_parts`] agrees with [`validate_scalar`]
+    /// for the offsets `0..len` of each length, with the `(index, offset)`
+    /// changes for that length applied, and data of `len - 1` and `len - 2`
+    /// values.
+    fn check_validate_lengths<O: Offset + Debug + TryFrom<i64>>(
+        lengths: impl IntoIterator<Item = usize>,
+        changes: impl Fn(usize) -> Vec<(usize, i64)>,
+    ) {
+        for len in lengths {
+            let offset = |value: i64| O::try_from(value).ok().expect("offset fits");
+            let mut offsets = (0..len)
+                .map(|index| O::try_from(index).expect("offset fits"))
+                .collect::<Vec<_>>();
+            for (index, value) in changes(len) {
+                if let Some(slot) = offsets.get_mut(index) {
+                    *slot = offset(value);
+                }
+            }
+            for data_len in [len.saturating_sub(1), len.saturating_sub(2)] {
+                let expected = validate_scalar(data_len, &offsets);
+                let actual =
+                    Offsets::<Vec<u8>, O>::try_from_parts(vec![0; data_len], offsets.clone())
+                        .map(|_| ());
+                assert_eq!(actual, expected, "{offsets:?} with {data_len} values");
+            }
+        }
+    }
+
+    /// Runs [`check_validate`] for crafted changes around block boundaries.
+    fn check_validate_changes<O: Offset + Debug + TryFrom<i64>>() {
+        check_validate::<O>(&[]);
+        check_validate::<O>(&[(0, 1)]);
+        check_validate::<O>(&[(0, -1)]);
+        check_validate::<O>(&[(1000, 0), (1030, -1)]);
+        check_validate::<O>(&[(1025, 0), (1030, -1)]);
+        check_validate::<O>(&[(1030, -1), (1031, 0)]);
+        for index in [1, 2, 1022, 1023, 1024, 1025, 1026, 2047, 2048, 2049, 2999] {
+            let at = i64::try_from(index).expect("index fits");
+            check_validate::<O>(&[(index, -1)]);
+            check_validate::<O>(&[(index, 0)]);
+            check_validate::<O>(&[(index, at.strict_add(2))]);
+            check_validate::<O>(&[(index, at.strict_add(4000))]);
+            check_validate::<O>(&[(index, at.strict_sub(1))]);
+            check_validate::<O>(&[(index, -1), (index.strict_add(1), 0)]);
+            check_validate::<O>(&[(index, i64::from(i32::MIN))]);
+        }
+    }
+
+    #[test]
+    fn try_from_parts_extreme_offsets() {
+        let error32 = |offsets: Vec<i32>| {
+            Offsets::<Vec<u8>>::try_from_parts(vec![], offsets).expect_err("invalid offsets")
+        };
+        assert_eq!(
+            error32(vec![0, i32::MAX, i32::MIN]),
+            OffsetsError::Negative { index: 2 }
+        );
+        assert_eq!(
+            error32(vec![0, i32::MAX, -2]),
+            OffsetsError::Negative { index: 2 }
+        );
+        let error64 = |offsets: Vec<i64>| {
+            Offsets::<Vec<u8>, i64>::try_from_parts(vec![], offsets).expect_err("invalid offsets")
+        };
+        assert_eq!(
+            error64(vec![0, i64::MAX, i64::MIN]),
+            OffsetsError::Negative { index: 2 }
+        );
+        assert_eq!(
+            error64(vec![0, i64::MAX, -2]),
+            OffsetsError::Negative { index: 2 }
+        );
+        assert_eq!(
+            error64(vec![0, i64::MAX, 0]),
+            OffsetsError::NonMonotonic { index: 2 }
+        );
+
+        // The difference across the block boundary wraps to one. Only the
+        // sign of the offsets reveals the error in the second block.
+        let mut offsets = vec![0; 1024];
+        offsets.push(i64::MAX);
+        offsets.resize(2049, i64::MIN);
+        assert_eq!(error64(offsets), OffsetsError::Negative { index: 1025 });
+    }
+
+    #[test]
+    fn try_from_parts_matches_scalar_validation() {
+        check_validate_changes::<i32>();
+        check_validate_changes::<i64>();
+    }
+
+    #[test]
+    fn try_from_parts_matches_scalar_validation_every_length() {
+        let last = |len: usize| len.saturating_sub(1);
+        check_validate_lengths::<i32>(1..=2100, |_| vec![]);
+        check_validate_lengths::<i32>(1..=2100, |len| vec![(last(len), -1)]);
+        check_validate_lengths::<i32>(1..=2100, |len| vec![(last(len), 0)]);
+        check_validate_lengths::<i64>(1..=2100, |len| vec![(last(len), 0)]);
     }
 
     #[test]
