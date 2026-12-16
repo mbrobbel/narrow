@@ -8,6 +8,7 @@ use std::hint::black_box;
 
 use common::bench;
 use narrow::{
+    array::Array,
     collection::{Collection, owned::IntoOwned},
     length::Length,
     offset::Offsets,
@@ -59,6 +60,16 @@ fn main() {
         })
         .collect::<Vec<Vec<u32>>>();
     let wide = wide_lists.iter().cloned().collect::<Offsets<Vec<u32>>>();
+    let wide_nullable = wide_lists
+        .iter()
+        .enumerate()
+        .map(|(index, list)| {
+            list.iter()
+                .enumerate()
+                .map(|(column, &value)| ((index + column) % 3 != 0).then_some(value))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Array<Vec<Option<u32>>>>();
     let nullable = lists
         .iter()
         .enumerate()
@@ -164,6 +175,12 @@ fn main() {
             .iter_views()
             .map(|item| black_box(item.into_iter_owned().collect::<Vec<u32>>()).len())
             .sum::<usize>()
+    });
+    bench("256-value nullable rows iter_views nth(last) sum", || {
+        black_box(&wide_nullable)
+            .iter_views()
+            .filter_map(|row| row.iter_views().nth(black_box(WIDE_ITEM_LEN - 1)).flatten())
+            .sum::<u32>()
     });
     bench("nullable offsets iter_views values sum", || {
         black_box(&nullable)
