@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::fmt::Debug;
+use core::{fmt::Debug, ops::Range};
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
@@ -163,6 +163,13 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Coll
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
         self.0.view(index)
+    }
+
+    type OwnedRange<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::OwnedRange<'collection> where Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.0.iter_owned_range(range)
     }
 
     type Iter<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::Iter<'collection>

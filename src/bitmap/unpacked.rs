@@ -46,6 +46,24 @@ impl<'bitmap, Storage: Buffer> IntoIterator for &'bitmap Bitmap<Storage> {
     }
 }
 
+impl<Storage: Buffer> Bitmap<Storage> {
+    /// Iterates over a range relative to the first logical bit.
+    #[inline]
+    pub(super) fn iter_range(&self, range: Range<usize>) -> BitmapIter<&[u8]> {
+        assert!(
+            range.start <= range.end && range.end <= self.bits,
+            "invalid range"
+        );
+        if range.is_empty() {
+            return BitmapIter::default();
+        }
+        BitmapIter {
+            bytes: self.buffer.borrow(),
+            indices: self.offset.strict_add(range.start)..self.offset.strict_add(range.end),
+        }
+    }
+}
+
 impl<Bytes: Borrow<[u8]>> BitmapIter<Bytes> {
     #[inline]
     fn bit(&self, index: usize) -> bool {

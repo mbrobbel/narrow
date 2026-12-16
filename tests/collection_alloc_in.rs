@@ -88,6 +88,15 @@ impl<'arena, T: FixedSize, const CAPACITY: usize, const CHUNKS: usize> Collectio
         self.values.get(..self.len)?.get(index).copied()
     }
 
+    type OwnedRange<'collection>
+        = Self::Iter<'collection>
+    where
+        Self: 'collection;
+
+    fn iter_owned_range(&self, range: core::ops::Range<usize>) -> Self::OwnedRange<'_> {
+        self.values[..self.len][range].iter().copied()
+    }
+
     type Iter<'collection>
         = core::iter::Copied<slice::Iter<'collection, T>>
     where

@@ -3,13 +3,14 @@
 use core::{
     iter::{RepeatN, repeat_n},
     marker::PhantomData,
+    ops::Range,
 };
 
 use crate::{
     buffer::Buffer,
     collection::{
-        Collection, CollectionAllocIn, CollectionRealloc, TryReserveError, owned::IntoOwned,
-        view::AsView,
+        Collection, CollectionAllocIn, CollectionRealloc, IndexedOwnedRange, TryReserveError,
+        owned::IntoOwned, view::AsView,
     },
     layout::{ArrayItem, MemoryLayout},
     length::Length,
@@ -62,6 +63,12 @@ impl IntoOwned<()> for () {
 impl<'a> AsView<'a> for () {
     type View = Self;
     fn as_view(&'a self) {}
+
+    type SliceOwned = core::iter::Copied<core::slice::Iter<'a, Self>>;
+
+    fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+        slice.iter().copied()
+    }
 }
 
 /// A sequence containing only nulls, without allocated buffers.
@@ -115,10 +122,15 @@ impl<T: Unit> MemoryLayout for Nulls<T> {}
 impl<T: Unit> Collection for Nulls<T> {
     type Owned = T;
     type View<'a> = T;
+    type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
     type Iter<'a> = RepeatN<T>;
     type IntoIter = RepeatN<T>;
     fn view(&self, index: usize) -> Option<T> {
         (index < self.len).then(T::default)
+    }
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.indexed_owned_range(range)
     }
     fn iter_views(&self) -> Self::Iter<'_> {
         repeat_n(T::default(), self.len)
@@ -204,6 +216,43 @@ mod tests {
         round_trip::<Array<Option<Vec<()>>>, _>([Some(vec![()]), None]);
     }
     #[test]
+    fn owned_range_converts_units_lazily() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DEFAULTS: AtomicUsize = AtomicUsize::new(0);
+        static CONVERSIONS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct Marker;
+
+        impl Default for Marker {
+            fn default() -> Self {
+                DEFAULTS.fetch_add(1, Ordering::Relaxed);
+                Self
+            }
+        }
+
+        impl IntoOwned<Self> for Marker {
+            fn into_owned(self) -> Self {
+                CONVERSIONS.fetch_add(1, Ordering::Relaxed);
+                self
+            }
+        }
+
+        impl Unit for Marker {}
+
+        let nulls = Nulls::<Marker>::new(3);
+        assert_eq!(nulls.iter_owned_range(3..3).next(), None);
+        let mut values = nulls.iter_owned_range(1..3);
+        assert_eq!(DEFAULTS.load(Ordering::Relaxed), 0);
+        assert_eq!(values.next_back(), Some(Marker));
+        assert_eq!(CONVERSIONS.load(Ordering::Relaxed), 1);
+        assert_eq!(values.next(), Some(Marker));
+        assert_eq!(DEFAULTS.load(Ordering::Relaxed), 2);
+        assert_eq!(CONVERSIONS.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn custom_unit() {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         struct Marker;
@@ -217,6 +266,12 @@ mod tests {
             type View = Self;
             fn as_view(&'a self) -> Self {
                 *self
+            }
+
+            type SliceOwned = core::iter::Copied<core::slice::Iter<'a, Self>>;
+
+            fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+                slice.iter().copied()
             }
         }
         impl ArrayItem for Marker {

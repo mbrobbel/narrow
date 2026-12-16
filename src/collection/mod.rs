@@ -13,7 +13,12 @@ pub mod vec;
 
 pub mod flatten;
 
-use core::{alloc::AllocError, fmt};
+use core::{
+    alloc::AllocError,
+    fmt,
+    iter::{self, FusedIterator, Map, RepeatN, Zip},
+    ops::Range,
+};
 
 use crate::{collection::owned::IntoOwned, length::Length};
 
@@ -74,6 +79,69 @@ pub trait Collection: Length {
         self.view(index).map(IntoOwned::into_owned)
     }
 
+    /// Iterator that borrows a range of this collection and yields owned items.
+    ///
+    /// An [`OffsetView`](crate::offset::OffsetView) uses its child's range
+    /// iterator as its [`Self::IntoIter`]. Collections without a specialized
+    /// iterator can use [`IndexedOwnedRange`] and [`Self::indexed_owned_range`].
+    type OwnedRange<'collection>: ExactSizeIterator<Item = Self::Owned>
+        + DoubleEndedIterator
+        + FusedIterator
+        + Clone
+    where
+        Self: 'collection;
+
+    /// Iterates over the owned items in `range` in order.
+    ///
+    /// Each item is equivalent to converting [`Self::view`] into an owned
+    /// value. Contiguous collections can iterate over a single slice.
+    /// Prefer converting items lazily so callers can consume just a prefix.
+    ///
+    /// # Panics
+    ///
+    /// Implementations must panic if `range.start > range.end`,
+    /// `range.end > self.len()`, or an item being copied is missing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use narrow::collection::Collection;
+    ///
+    /// let values = [1, 2, 3];
+    /// assert_eq!(values.iter_owned_range(1..3).collect::<Vec<_>>(), [2, 3]);
+    /// ```
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_>;
+
+    /// Iterates over a range by converting each [`Self::view`] into an owned item.
+    ///
+    /// Implementations that use [`IndexedOwnedRange`] as their [`Self::OwnedRange`]
+    /// can delegate [`Self::iter_owned_range`] to this method.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is reversed or out of bounds, or an item is missing
+    /// when the iterator reads it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use narrow::collection::Collection;
+    ///
+    /// let items = [1, 2, 3];
+    /// assert_eq!(items.indexed_owned_range(1..3).rev().collect::<Vec<_>>(), [3, 2]);
+    /// ```
+    #[inline]
+    fn indexed_owned_range(&self, range: Range<usize>) -> IndexedOwnedRange<'_, Self> {
+        assert!(
+            range.start <= range.end && range.end <= self.len(),
+            "invalid range"
+        );
+        let len = range.len();
+        range
+            .zip(iter::repeat_n(self, len))
+            .map(|(index, collection)| collection.view(index).expect("index in range").into_owned())
+    }
+
     /// Iterator over referenced items in this collection.
     type Iter<'collection>: Iterator<Item = Self::View<'collection>>
     where
@@ -93,7 +161,10 @@ pub trait Collection: Length {
     /// Iterator over owned items in this collection.
     type IntoIter: ExactSizeIterator<Item = Self::Owned>;
 
-    /// Returns an iterator over items in this collection.
+    /// Consumes the collection and yields owned items.
+    ///
+    /// A collection such as a `Vec` can move out its items. A borrowed
+    /// collection such as an offset row materializes owned values from views.
     ///
     /// # Examples
     ///
@@ -105,6 +176,10 @@ pub trait Collection: Length {
     /// ```
     fn into_iter_owned(self) -> Self::IntoIter;
 }
+
+/// An owned range that looks up each item with [`Collection::view`].
+pub type IndexedOwnedRange<'a, C> =
+    Map<Zip<Range<usize>, RepeatN<&'a C>>, fn((usize, &'a C)) -> <C as Collection>::Owned>;
 
 /// Immutable access to a physical child collection.
 ///
@@ -474,6 +549,42 @@ pub(crate) mod tests {
     #[test]
     fn collection_alloc_is_blanket_implemented() {
         assert_collection_alloc::<Vec<u32>>();
+    }
+
+    #[test]
+    fn iter_owned_range() {
+        extern crate std;
+        use crate::array::Array;
+        use alloc::{boxed::Box, rc::Rc, vec};
+        use std::panic::{RefUnwindSafe, catch_unwind};
+
+        fn check<C: Collection<Owned = Vec<u32>> + RefUnwindSafe>(items: &C, rows: &[Vec<u32>]) {
+            for start in 0..=rows.len() {
+                for end in start..=rows.len() {
+                    let copied: Box<[_]> = items.iter_owned_range(start..end).collect();
+                    assert_eq!(&*copied, &rows[start..end]);
+                }
+            }
+            for range in [
+                Range { start: 2, end: 1 },
+                0..usize::MAX,
+                usize::MAX..usize::MAX,
+            ] {
+                assert!(
+                    catch_unwind(|| items.iter_owned_range(range).collect::<Vec<_>>()).is_err()
+                );
+            }
+        }
+
+        let rows = [vec![], vec![1, 2], vec![3]];
+        check(&rows, &rows);
+        check(&rows.as_slice(), &rows);
+        check(&rows.to_vec(), &rows);
+        check(&Box::<[_]>::from(rows.clone()), &rows);
+        check(&Rc::<[_]>::from(rows.clone()), &rows);
+        #[cfg(target_has_atomic = "ptr")]
+        check(&alloc::sync::Arc::<[_]>::from(rows.clone()), &rows);
+        check(&rows.iter().cloned().collect::<Array<Vec<u32>>>(), &rows);
     }
 
     pub(crate) fn round_trip<

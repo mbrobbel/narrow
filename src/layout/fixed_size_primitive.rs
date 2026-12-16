@@ -1,4 +1,4 @@
-use core::fmt::Debug;
+use core::{fmt::Debug, ops::Range};
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
@@ -152,6 +152,16 @@ impl<T: FixedSize, Nulls: Nullability, Storage: Buffer> Collection
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
         self.0.view(index)
+    }
+
+    type OwnedRange<'collection>
+        = <Nulls::Collection<Storage::For<T>, Storage> as Collection>::OwnedRange<'collection>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.0.iter_owned_range(range)
     }
 
     type Iter<'collection>

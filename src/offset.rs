@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::{
     borrow::Borrow,
     fmt::{self, Debug},
-    iter::{self, FusedIterator, Map, RepeatN, Zip},
+    iter::{self, FusedIterator, Zip},
     marker::PhantomData,
     mem,
     num::TryFromIntError,
@@ -19,7 +19,7 @@ use crate::{
     buffer::{Buffer, BufferRef, VecBuffer},
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        TryReserveError, owned::IntoOwned,
+        IndexedOwnedRange, TryReserveError, owned::IntoOwned,
     },
     fixed_size::FixedSize,
     length::Length,
@@ -556,6 +556,16 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owne
         Some(self.view_between(start, end))
     }
 
+    type OwnedRange<'collection>
+        = IndexedOwnedRange<'collection, Self>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.indexed_owned_range(range)
+    }
+
     type Iter<'collection>
         = OffsetIter<'collection, T, OffsetItem, Storage, U>
     where
@@ -795,9 +805,12 @@ fn owned_between<T: Collection, OffsetItem: Offset, U: FromIterator<T::Owned>>(
     start: OffsetItem,
     end: OffsetItem,
 ) -> U {
-    (start.as_usize()..end.as_usize())
-        .map(|index| data.view(index).expect("out of bounds").into_owned())
-        .collect()
+    if start == end {
+        iter::empty().collect()
+    } else {
+        data.iter_owned_range(start.as_usize()..end.as_usize())
+            .collect()
+    }
 }
 
 impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owned>> Iterator
@@ -910,11 +923,13 @@ where
 impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owned>> IntoOwned<U>
     for OffsetView<'_, T, OffsetItem, Storage, U>
 {
+    #[inline]
     fn into_owned(self) -> U {
-        let data = &self.collection.data;
-        (self.start..self.end)
-            .map(|index| data.view(index).expect("index in range").into_owned())
-            .collect()
+        if self.start == self.end {
+            iter::empty().collect()
+        } else {
+            self.into_iter_owned().collect()
+        }
     }
 }
 
@@ -945,6 +960,25 @@ impl<'collection, T: Collection, OffsetItem: Offset, Storage: Buffer, U> Collect
         }
     }
 
+    type OwnedRange<'view>
+        = T::OwnedRange<'collection>
+    where
+        Self: 'view;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        assert!(
+            range.start <= range.end && range.end <= self.len(),
+            "invalid range"
+        );
+        Self {
+            collection: self.collection,
+            start: self.start.strict_add(range.start),
+            end: self.start.strict_add(range.end),
+        }
+        .into_iter_owned()
+    }
+
     type Iter<'view>
         = OffsetViewIter<'collection, T>
     where
@@ -957,17 +991,37 @@ impl<'collection, T: Collection, OffsetItem: Offset, Storage: Buffer, U> Collect
         }
     }
 
-    /// Collecting through `Map<Zip<Range<usize>, _>, _>` keeps `Vec`'s fast
-    /// path for iterators of known length (the unstable `TrustedLen`), which
-    /// [`OffsetViewIter`] can not implement on stable Rust. Collecting owned
-    /// items through it is about three times slower.
-    type IntoIter =
-        Map<Zip<Range<usize>, RepeatN<&'collection T>>, fn((usize, &'collection T)) -> Self::Owned>;
+    type IntoIter = T::OwnedRange<'collection>;
 
+    /// Iterates over the row's owned values using the child collection's range iterator.
+    ///
+    /// The child receives the entire row when this iterator is created, even
+    /// if the caller consumes only a prefix.
+    ///
+    /// # Panics
+    ///
+    /// If the child has shrunk since construction, a nonempty row that no
+    /// longer fits can panic before the first item is read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use narrow::{collection::Collection, offset::Offsets};
+    ///
+    /// let lists = [vec![1], vec![2, 3]].into_iter().collect::<Offsets<Vec<i32>>>();
+    /// let mut values = vec![1];
+    /// values.extend(lists.view(1).unwrap().into_iter_owned());
+    /// assert_eq!(values, [1, 2, 3]);
+    /// ```
+    #[inline]
     fn into_iter_owned(self) -> Self::IntoIter {
-        (self.start..self.end)
-            .zip(iter::repeat_n(&self.collection.data, self.len()))
-            .map(|(index, data)| data.view(index).expect("index in range").into_owned())
+        // An empty row stays empty even if the child has since shrunk.
+        let range = if self.start == self.end {
+            0..0
+        } else {
+            self.start..self.end
+        };
+        self.collection.data.iter_owned_range(range)
     }
 }
 
@@ -1270,6 +1324,12 @@ mod tests {
             self.values.get(index).copied()
         }
 
+        type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
+
+        fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+            self.indexed_owned_range(range)
+        }
+
         type Iter<'collection> = iter::Copied<slice::Iter<'collection, i32>>;
 
         fn iter_views(&self) -> Self::Iter<'_> {
@@ -1393,6 +1453,12 @@ mod tests {
 
         fn view(&self, index: usize) -> Option<Self::View<'_>> {
             self.0.get(index).copied()
+        }
+
+        type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
+
+        fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+            self.indexed_owned_range(range)
         }
 
         type Iter<'collection> = iter::Copied<slice::Iter<'collection, i32>>;
@@ -1668,6 +1734,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_owned_row_after_child_shrinks() {
+        let mut offsets = Offsets::<Vec<i32>>::from_parts(vec![1], vec![0, 1, 1]);
+        offsets.data.clear();
+        let row = offsets.view(1).expect("empty row");
+        assert_eq!(row.into_iter_owned().next(), None);
+        assert_eq!(row.into_owned(), []);
+    }
+
+    #[test]
+    fn owned_rows_reject_missing_values() {
+        extern crate std;
+        use std::panic::catch_unwind;
+
+        let data = MisreportedLen {
+            values: vec![1],
+            len: 2,
+        };
+        let offsets = Offsets::<MisreportedLen>::from_parts(data, vec![0, 2]);
+        let row = offsets.view(0).expect("row in bounds");
+        assert!(catch_unwind(|| row.into_owned()).is_err());
+        assert!(catch_unwind(|| row.into_iter_owned().collect::<Vec<_>>()).is_err());
+        assert!(catch_unwind(|| offsets.into_iter_owned().next()).is_err());
+    }
+
+    #[test]
     fn into_iter_owned_nth() {
         let lists = [vec![1, 2], vec![], vec![3, 4, 5], vec![6], vec![]];
         let offsets = lists.iter().cloned().collect::<Offsets<Vec<i32>>>();
@@ -1798,5 +1889,185 @@ mod tests {
         assert_eq!(first.into_owned(), [3]);
         assert_eq!(second.into_owned(), [4]);
         assert_eq!(first.len() + second.len(), 2);
+    }
+
+    #[test]
+    fn row_copies_delegate_to_the_child() {
+        use alloc::rc::Rc;
+        use core::cell::RefCell;
+
+        struct Indices(Rc<RefCell<Vec<Range<usize>>>>);
+
+        impl Length for Indices {
+            fn len(&self) -> usize {
+                7
+            }
+        }
+
+        impl Collection for Indices {
+            type View<'a> = usize;
+            type Owned = usize;
+            type Iter<'a> = Range<usize>;
+            type IntoIter = Range<usize>;
+
+            fn view(&self, index: usize) -> Option<usize> {
+                (index < self.len()).then_some(index)
+            }
+
+            fn iter_views(&self) -> Self::Iter<'_> {
+                0..self.len()
+            }
+
+            fn into_iter_owned(self) -> Self::IntoIter {
+                0..self.len()
+            }
+
+            type OwnedRange<'a> = Range<usize>;
+
+            fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+                assert!(range.start <= range.end && range.end <= self.len());
+                self.0.borrow_mut().push(range.clone());
+                range
+            }
+        }
+
+        let copies = Rc::new(RefCell::new(Vec::new()));
+        let offsets = Offsets::<Indices>::from_parts(Indices(Rc::clone(&copies)), vec![0, 2, 7, 7]);
+        let row = offsets.view(1).expect("row in bounds");
+        assert_eq!(row.into_owned(), [2, 3, 4, 5, 6]);
+        let mut values: Range<usize> = row.into_iter_owned();
+        let mut exhausted = values.clone();
+        assert_eq!(values.next(), Some(2));
+        assert_eq!(values.next_back(), Some(6));
+        assert_eq!(values.collect::<Vec<_>>(), [3, 4, 5]);
+        assert_eq!(exhausted.nth(row.len()), None);
+        assert_eq!(exhausted.collect::<Vec<_>>(), []);
+        assert_eq!(offsets.view(2).expect("empty row").into_owned(), []);
+        let mut rows = offsets.into_iter_owned();
+        assert_eq!(rows.next(), Some(vec![0, 1]));
+        assert_eq!(rows.nth(1), Some(vec![]));
+        assert_eq!(copies.take(), [2..7, 2..7, 0..2]);
+    }
+
+    #[test]
+    fn row_range_is_relative_and_bounded_by_the_row() {
+        extern crate std;
+        use std::panic::catch_unwind;
+
+        let offsets = Offsets::<Vec<i32>>::from_parts(vec![0, 1, 2, 3, 4], vec![0, 1, 4, 5]);
+        let row = offsets.view(1).expect("row in bounds");
+        let iter = row.iter_owned_range(1..3);
+        assert_eq!(iter.rev().collect::<Vec<_>>(), [3, 2]);
+        assert_eq!(row.iter_owned_range(3..3).next(), None);
+
+        for range in [Range { start: 2, end: 1 }, 0..4, 4..4, 0..usize::MAX] {
+            assert!(catch_unwind(|| row.iter_owned_range(range)).is_err());
+        }
+    }
+
+    #[test]
+    fn borrowed_rows_convert_views_and_consuming_vectors_move_items() {
+        use crate::collection::{
+            slice::{SliceOwnedRange, slice_owned},
+            view::AsView,
+        };
+
+        #[derive(Debug, PartialEq)]
+        struct Item(i32);
+
+        impl<'a> AsView<'a> for Item {
+            type View = &'a Self;
+
+            fn as_view(&'a self) -> Self::View {
+                self
+            }
+
+            type SliceOwned = SliceOwnedRange<'a, Self>;
+
+            fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+                slice_owned(slice)
+            }
+        }
+
+        impl IntoOwned<Item> for &Item {
+            fn into_owned(self) -> Item {
+                Item(self.0.strict_add(1))
+            }
+        }
+
+        let offsets = Offsets::<Vec<Item>>::from_parts(vec![Item(1), Item(2)], vec![0, 2]);
+        let row = offsets.view(0).expect("row in bounds");
+        let iter = row.into_iter_owned();
+        assert_eq!(iter.clone().collect::<Vec<_>>(), [Item(2), Item(3)]);
+        assert_eq!(iter.rev().collect::<Vec<_>>(), [Item(3), Item(2)]);
+        assert_eq!(
+            offsets.data.into_iter_owned().collect::<Vec<_>>(),
+            [Item(1), Item(2)]
+        );
+
+        let nullable = [None, Some(Item(3))];
+        assert_eq!(
+            nullable.iter_owned_range(0..2).collect::<Vec<_>>(),
+            [None, Some(Item(4))]
+        );
+    }
+
+    #[test]
+    fn primitive_rows_use_copied_slice_iterators() {
+        let array = [vec![1, 2], vec![3]]
+            .into_iter()
+            .collect::<Array<Vec<u32>>>();
+        let row = array.view(0).expect("row in bounds");
+        let iter: iter::Copied<slice::Iter<'_, u32>> = row.into_iter_owned();
+        assert_eq!(iter.collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn view_owned_iter_remaining_range() {
+        fn assert_fused(_: &impl FusedIterator) {}
+        let rows = [vec![], vec![1], vec![2, 3], vec![4, 5, 6, 7, 8], vec![]];
+        let offsets = rows.iter().cloned().collect::<Offsets<Vec<i32>>>();
+        for (row, view) in rows.iter().zip(offsets.iter_views()) {
+            let mut expected = row.iter().copied();
+            let mut iter = view.into_iter_owned();
+            assert_fused(&iter);
+            assert_eq!(iter.next(), expected.next());
+            assert_eq!(iter.next_back(), expected.next_back());
+            assert_eq!(iter.len(), expected.len());
+            assert_eq!(iter.size_hint(), expected.size_hint());
+            let remaining = expected.collect::<Vec<_>>();
+            assert_eq!(iter.clone().collect::<Vec<_>>(), remaining);
+            assert_eq!(iter.by_ref().collect::<Vec<_>>(), remaining);
+            assert_eq!(iter.next(), None);
+            assert_eq!(iter.next_back(), None);
+        }
+    }
+
+    #[test]
+    fn extend_from_temporary_row() {
+        let rows = [vec![vec![1]], vec![vec![2], vec![], vec![3]], vec![]];
+        let offsets = rows.iter().cloned().collect::<Offsets<Offsets<Vec<i32>>>>();
+        let mut values = vec![vec![0]];
+        let iter = offsets.view(1).expect("row in bounds").into_iter_owned();
+        values.extend(iter);
+        values.extend(offsets.view(2).expect("empty row").into_iter_owned());
+        assert_eq!(values, [vec![0], vec![2], vec![], vec![3]]);
+    }
+
+    #[test]
+    fn nullable_view_reverse_and_owned() {
+        let rows = [vec![], vec![Some(1), None, Some(2), None], vec![]];
+        let array = rows.iter().cloned().collect::<Array<Vec<Option<u32>>>>();
+        for (row, view) in rows.iter().zip(array.iter_views()) {
+            assert_eq!(
+                view.iter_views().rev().collect::<Vec<_>>(),
+                row.iter().copied().rev().collect::<Vec<_>>()
+            );
+            let mut iter = view.into_iter_owned();
+            let mut expected = row.iter().copied();
+            assert_eq!(iter.next(), expected.next());
+            assert_eq!(iter.next_back(), expected.next_back());
+            assert_eq!(iter.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+        }
     }
 }

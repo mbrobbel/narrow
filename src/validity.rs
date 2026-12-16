@@ -3,6 +3,7 @@
 use core::{
     borrow::BorrowMut,
     fmt::{self, Debug},
+    ops::Range,
 };
 
 use crate::{
@@ -10,7 +11,9 @@ use crate::{
     buffer::{Buffer, VecBuffer},
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        TryReserveError, view::AsView,
+        IndexedOwnedRange, TryReserveError,
+        slice::{SliceOwnedRange, slice_owned},
+        view::AsView,
     },
     length::Length,
 };
@@ -248,8 +251,18 @@ impl<T: Default + Collection, Storage: Buffer> Default for Validity<T, Storage> 
 
 impl<'collection, T: AsView<'collection>> AsView<'collection> for Option<T> {
     type View = Option<<T as AsView<'collection>>::View>;
-    fn as_view(&'collection self) -> Option<<T as AsView<'collection>>::View> {
+
+    fn as_view(&'collection self) -> Self::View {
         self.as_ref().map(AsView::as_view)
+    }
+
+    type SliceOwned
+        = SliceOwnedRange<'collection, Self>
+    where
+        Self: 'collection;
+
+    fn slice_owned(slice: &'collection [Self]) -> Self::SliceOwned {
+        slice_owned(slice)
     }
 }
 
@@ -383,6 +396,16 @@ impl<T: Collection, Storage: Buffer> Collection for Validity<T, Storage> {
         self.bitmap_ref().map_or(Some(Some(value)), |bitmap| {
             bitmap.view(index).map(|valid| valid.then_some(value))
         })
+    }
+
+    type OwnedRange<'collection>
+        = IndexedOwnedRange<'collection, Self>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.indexed_owned_range(range)
     }
 
     type Iter<'collection>
@@ -722,6 +745,15 @@ mod tests {
 
         fn view(&self, index: usize) -> Option<Self::View<'_>> {
             self.values.get(index).copied()
+        }
+
+        type OwnedRange<'collection>
+            = Self::Iter<'collection>
+        where
+            Self: 'collection;
+
+        fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+            self.values[range].iter().copied()
         }
 
         type Iter<'collection>
