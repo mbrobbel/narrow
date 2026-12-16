@@ -18,8 +18,8 @@ use core::{
 use crate::{
     buffer::{Buffer, BufferRef, VecBuffer},
     collection::{
-        AllocError, ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        owned::IntoOwned,
+        ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
+        TryReserveError, owned::IntoOwned,
     },
     fixed_size::FixedSize,
     length::Length,
@@ -218,6 +218,19 @@ impl fmt::Display for OffsetsError {
 impl core::error::Error for OffsetsError {}
 
 impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> Offsets<T, OffsetItem, Storage, U> {
+    /// Returns the view of the item between the `start` and `end` offsets.
+    fn view_between(
+        &self,
+        start: OffsetItem,
+        end: OffsetItem,
+    ) -> OffsetView<'_, T, OffsetItem, Storage, U> {
+        OffsetView {
+            collection: self,
+            start: start.as_usize(),
+            end: end.as_usize(),
+        }
+    }
+
     /// Constructs [`Offsets`] from a `data` collection and its `offsets`
     /// buffer.
     ///
@@ -437,8 +450,10 @@ where
         offsets
     }
 
-    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, AllocError> {
-        let offset_capacity = capacity.checked_add(1).ok_or(AllocError)?;
+    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
+        let offset_capacity = capacity
+            .checked_add(1)
+            .ok_or(TryReserveError::CapacityOverflow)?;
         let data = T::try_with_capacity_in(capacity, alloc.clone())?;
         let mut offsets = Storage::For::<OffsetItem>::try_with_capacity_in(offset_capacity, alloc)?;
         offsets.try_extend(iter::once(OffsetItem::default()))?;
@@ -452,7 +467,7 @@ where
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
         alloc: Self::Alloc,
-    ) -> Result<Self, AllocError> {
+    ) -> Result<Self, TryReserveError> {
         let items = iter.into_iter();
         let (capacity, _) = items.size_hint();
         let mut offsets = Self::try_with_capacity_in(capacity, alloc)?;
@@ -536,13 +551,9 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owne
     type Owned = U;
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
-        let start = self.offsets.owned(index);
-        let end = self.offsets.owned(index.checked_add(1)?);
-        start.zip(end).map(|(s, e)| OffsetView {
-            collection: self,
-            start: s.as_usize(),
-            end: e.as_usize(),
-        })
+        let start = self.offsets.owned(index)?;
+        let end = self.offsets.owned(index.checked_add(1)?)?;
+        Some(self.view_between(start, end))
     }
 
     type Iter<'collection>
@@ -588,7 +599,7 @@ where
         self.data.allocator()
     }
 
-    fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         // This is only enough for collections with len 1
         self.data.try_reserve(additional)?;
         self.offsets.try_reserve(additional)
@@ -601,7 +612,7 @@ where
     fn try_extend<I: IntoIterator<Item = Self::Owned>>(
         &mut self,
         iter: I,
-    ) -> Result<(), AllocError> {
+    ) -> Result<(), TryReserveError> {
         let rows = self.len();
         let mut previous = self
             .offsets
@@ -616,7 +627,10 @@ where
             let appended = self
                 .data
                 .try_extend(collection.into_iter_owned())
-                .and_then(|()| OffsetItem::try_from(self.data.len()).map_err(|_| AllocError))
+                .and_then(|()| {
+                    OffsetItem::try_from(self.data.len())
+                        .map_err(|_| TryReserveError::CapacityOverflow)
+                })
                 .and_then(|next_position| {
                     assert!(next_position >= previous, "data length decreased");
                     previous = next_position;
@@ -669,22 +683,6 @@ pub struct OffsetIter<'collection, T: Collection, OffsetItem: Offset, Storage: B
     bounds: Zip<slice::Iter<'collection, OffsetItem>, slice::Iter<'collection, OffsetItem>>,
 }
 
-impl<'collection, T: Collection, OffsetItem: Offset, Storage: Buffer, U>
-    OffsetIter<'collection, T, OffsetItem, Storage, U>
-{
-    /// Returns the view of the item between `start` and `end`.
-    fn item(
-        &self,
-        (&start, &end): (&OffsetItem, &OffsetItem),
-    ) -> OffsetView<'collection, T, OffsetItem, Storage, U> {
-        OffsetView {
-            collection: self.collection,
-            start: start.as_usize(),
-            end: end.as_usize(),
-        }
-    }
-}
-
 impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> Clone
     for OffsetIter<'_, T, OffsetItem, Storage, U>
 {
@@ -713,17 +711,29 @@ impl<'collection, T: Collection, OffsetItem: Offset, Storage: Buffer, U> Iterato
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.bounds.next().map(|bounds| self.item(bounds))
+        self.bounds
+            .next()
+            .map(|(&start, &end)| self.collection.view_between(start, end))
     }
 
     #[inline]
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        self.bounds.nth(n).map(|bounds| self.item(bounds))
+        self.bounds
+            .nth(n)
+            .map(|(&start, &end)| self.collection.view_between(start, end))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.bounds.size_hint()
+    }
+
+    #[inline]
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
+        let collection = self.collection;
+        self.bounds.fold(init, |acc, (&start, &end)| {
+            f(acc, collection.view_between(start, end))
+        })
     }
 }
 
@@ -732,12 +742,16 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> DoubleEndedIterator
 {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.bounds.next_back().map(|bounds| self.item(bounds))
+        self.bounds
+            .next_back()
+            .map(|(&start, &end)| self.collection.view_between(start, end))
     }
 
     #[inline]
     fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
-        self.bounds.nth_back(n).map(|bounds| self.item(bounds))
+        self.bounds
+            .nth_back(n)
+            .map(|(&start, &end)| self.collection.view_between(start, end))
     }
 }
 
@@ -775,6 +789,17 @@ pub struct OffsetIntoIter<T: Collection, OffsetItem: Offset, Storage: Buffer, U>
     _collection: PhantomData<U>,
 }
 
+/// Returns the owned item between the `start` and `end` offsets in `data`.
+fn owned_between<T: Collection, OffsetItem: Offset, U: FromIterator<T::Owned>>(
+    data: &T,
+    start: OffsetItem,
+    end: OffsetItem,
+) -> U {
+    (start.as_usize()..end.as_usize())
+        .map(|index| data.view(index).expect("out of bounds").into_owned())
+        .collect()
+}
+
 impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owned>> Iterator
     for OffsetIntoIter<T, OffsetItem, Storage, U>
 {
@@ -783,16 +808,32 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owne
     fn next(&mut self) -> Option<Self::Item> {
         let end = self.offsets.next()?;
         let start = mem::replace(&mut self.position, end);
-        Some(
-            (start.as_usize()..end.as_usize())
-                .map(|index| self.data.view(index).expect("out of bounds"))
-                .map(IntoOwned::into_owned)
-                .collect::<U>(),
-        )
+        Some(owned_between(&self.data, start, end))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if let Some(skip) = n.checked_sub(1) {
+            self.position = self.offsets.nth(skip)?;
+        }
+        self.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.len(), Some(self.len()))
+    }
+
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
+        let Self {
+            data,
+            offsets,
+            position,
+            ..
+        } = self;
+        offsets
+            .fold((init, position), |(acc, start), end| {
+                (f(acc, owned_between(&data, start, end)), end)
+            })
+            .0
     }
 }
 
@@ -870,7 +911,10 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owne
     for OffsetView<'_, T, OffsetItem, Storage, U>
 {
     fn into_owned(self) -> U {
-        self.into_iter_owned().collect()
+        let data = &self.collection.data;
+        (self.start..self.end)
+            .map(|index| data.view(index).expect("index in range").into_owned())
+            .collect()
     }
 }
 
@@ -964,8 +1008,9 @@ impl<T: Collection> Debug for OffsetViewIter<'_, T> {
 }
 
 /// [`Offsets`] guarantees that its offsets are within its data, so every index
-/// in `indices` has a view. Should one be missing, the iterator ends early
-/// instead of panicking.
+/// in `indices` has a view. Should one be missing, `next` ends early instead of
+/// panicking, while `fold` stops at the data's length when it starts and
+/// panics on a missing view before it.
 impl<'collection, T: Collection> Iterator for OffsetViewIter<'collection, T> {
     type Item = T::View<'collection>;
 
@@ -982,6 +1027,15 @@ impl<'collection, T: Collection> Iterator for OffsetViewIter<'collection, T> {
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.indices.size_hint()
+    }
+
+    #[inline]
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
+        let data = self.data;
+        let end = self.indices.end.min(data.len());
+        (self.indices.start..end).fold(init, |acc, index| {
+            f(acc, data.view(index).expect("index within the data"))
+        })
     }
 }
 
@@ -1251,14 +1305,14 @@ mod tests {
             iter.into_iter().collect()
         }
 
-        fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, AllocError> {
+        fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, TryReserveError> {
             Ok(Self::with_capacity_in(capacity, ()))
         }
 
         fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
             iter: I,
             (): Self::Alloc,
-        ) -> Result<Self, AllocError> {
+        ) -> Result<Self, TryReserveError> {
             Ok(iter.into_iter().collect())
         }
     }
@@ -1310,24 +1364,30 @@ mod tests {
 
     /// Data that reports half the values it holds as its length when
     /// `HALVE` is set, so its length can decrease while values are appended,
-    /// and whose `try_extend` fails once it holds more than `LIMIT` values.
+    /// adds `EXTRA` to its reported length, and whose `try_extend` fails once
+    /// it holds more than `LIMIT` values.
     #[derive(Debug, Default)]
-    struct Misbehaving<const HALVE: bool, const LIMIT: usize>(Vec<i32>);
+    struct Misbehaving<const HALVE: bool, const LIMIT: usize, const EXTRA: usize = 0>(Vec<i32>);
 
     /// Data whose length decreases when it is truncated and appended to.
     type HalfLen = Misbehaving<true, { usize::MAX }>;
 
-    impl<const HALVE: bool, const LIMIT: usize> Length for Misbehaving<HALVE, LIMIT> {
+    impl<const HALVE: bool, const LIMIT: usize, const EXTRA: usize> Length
+        for Misbehaving<HALVE, LIMIT, EXTRA>
+    {
         fn len(&self) -> usize {
-            if HALVE {
+            let len = if HALVE {
                 self.0.len() / 2
             } else {
                 self.0.len()
-            }
+            };
+            len.strict_add(EXTRA)
         }
     }
 
-    impl<const HALVE: bool, const LIMIT: usize> Collection for Misbehaving<HALVE, LIMIT> {
+    impl<const HALVE: bool, const LIMIT: usize, const EXTRA: usize> Collection
+        for Misbehaving<HALVE, LIMIT, EXTRA>
+    {
         type View<'collection> = i32;
         type Owned = i32;
 
@@ -1348,13 +1408,17 @@ mod tests {
         }
     }
 
-    impl<const HALVE: bool, const LIMIT: usize> Extend<i32> for Misbehaving<HALVE, LIMIT> {
+    impl<const HALVE: bool, const LIMIT: usize, const EXTRA: usize> Extend<i32>
+        for Misbehaving<HALVE, LIMIT, EXTRA>
+    {
         fn extend<I: IntoIterator<Item = i32>>(&mut self, iter: I) {
             self.0.extend(iter);
         }
     }
 
-    impl<const HALVE: bool, const LIMIT: usize> CollectionAllocIn for Misbehaving<HALVE, LIMIT> {
+    impl<const HALVE: bool, const LIMIT: usize, const EXTRA: usize> CollectionAllocIn
+        for Misbehaving<HALVE, LIMIT, EXTRA>
+    {
         type Alloc = ();
 
         fn with_capacity_in(capacity: usize, (): Self::Alloc) -> Self {
@@ -1365,32 +1429,34 @@ mod tests {
             Self(iter.into_iter().collect())
         }
 
-        fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, AllocError> {
+        fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, TryReserveError> {
             Ok(Self::with_capacity_in(capacity, ()))
         }
 
         fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
             iter: I,
             (): Self::Alloc,
-        ) -> Result<Self, AllocError> {
+        ) -> Result<Self, TryReserveError> {
             Ok(Self::from_iter_in(iter, ()))
         }
     }
 
-    impl<const HALVE: bool, const LIMIT: usize> CollectionRealloc for Misbehaving<HALVE, LIMIT> {
+    impl<const HALVE: bool, const LIMIT: usize, const EXTRA: usize> CollectionRealloc
+        for Misbehaving<HALVE, LIMIT, EXTRA>
+    {
         fn allocator(&self) -> Self::Alloc {}
 
-        fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
-            self.0.try_reserve(additional).map_err(|_| AllocError)
+        fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            crate::collection::vec::try_reserve(&mut self.0, additional)
         }
 
         fn try_extend<I: IntoIterator<Item = Self::Owned>>(
             &mut self,
             iter: I,
-        ) -> Result<(), AllocError> {
+        ) -> Result<(), TryReserveError> {
             self.0.extend(iter);
             if self.0.len() > LIMIT {
-                Err(AllocError)
+                Err(TryReserveError::AllocError(core::alloc::AllocError))
             } else {
                 Ok(())
             }
@@ -1432,10 +1498,27 @@ mod tests {
     }
 
     #[test]
+    fn try_extend_reports_offset_overflow() {
+        // The data reports `i32::MAX` more values than it holds, so the first
+        // appended value takes its length past what `i32` offsets can address.
+        type Overflowing = Misbehaving<false, { usize::MAX }, 0x7fff_ffff>;
+        let mut offsets = Offsets::<Overflowing>::default();
+        assert_eq!(
+            offsets.try_extend([vec![1]]),
+            Err(TryReserveError::CapacityOverflow)
+        );
+        assert_eq!(offsets.offsets, [0]);
+        assert_eq!(offsets.data.0, [0_i32; 0]);
+    }
+
+    #[test]
     fn try_extend_rolls_back_on_failure() {
         let mut offsets = Offsets::<Misbehaving<false, 3>>::default();
         offsets.extend([vec![1]]);
-        assert_eq!(offsets.try_extend([vec![2], vec![3, 4]]), Err(AllocError));
+        assert_eq!(
+            offsets.try_extend([vec![2], vec![3, 4]]),
+            Err(TryReserveError::AllocError(core::alloc::AllocError))
+        );
         assert_eq!(offsets.offsets, [0, 1]);
         assert_eq!(offsets.data.0, [1]);
     }
@@ -1529,6 +1612,76 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Collects the remaining items of `iter` through `next` only.
+    fn by_next<I: Iterator>(mut iter: I) -> Vec<I::Item> {
+        iter::from_fn(|| iter.next()).collect()
+    }
+
+    /// Collects the remaining items of `iter` through `fold`.
+    fn by_fold<I: Iterator>(iter: I) -> Vec<I::Item> {
+        iter.fold(Vec::new(), |mut items, item| {
+            items.push(item);
+            items
+        })
+    }
+
+    #[test]
+    fn fold_matches_next() {
+        let lists = [vec![1, 2], vec![], vec![3, 4, 5], vec![6], vec![]];
+        for len in 0..=lists.len() {
+            let offsets = lists[..len].iter().cloned().collect::<Offsets<Vec<i32>>>();
+            for skip in 0..=len {
+                let mut views = offsets.iter_views();
+                views.by_ref().take(skip).for_each(drop);
+                assert_eq!(
+                    by_fold(views.clone().map(IntoOwned::<Vec<i32>>::into_owned)),
+                    by_next(views.map(IntoOwned::<Vec<i32>>::into_owned))
+                );
+
+                let mut owned = offsets.clone().into_iter_owned();
+                owned.by_ref().take(skip).for_each(drop);
+                assert_eq!(by_fold(owned), &lists[skip..len]);
+            }
+            for item in offsets.iter_views() {
+                for skip in 0..=item.len() {
+                    let mut values = item.iter_views();
+                    values.by_ref().take(skip).for_each(drop);
+                    assert_eq!(by_fold(values.clone()), by_next(values));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fold_stops_at_end_of_short_data() {
+        let offsets: Offsets<Vec<i32>> = Offsets {
+            data: vec![1, 2, 3],
+            offsets: vec![0, 2, 5],
+            _collection: PhantomData,
+        };
+        let item = offsets.view(1).expect("a value");
+        let values = item.iter_views();
+        assert_eq!(by_next(values.clone()), [3]);
+        assert_eq!(by_fold(values), [3]);
+    }
+
+    #[test]
+    fn into_iter_owned_nth() {
+        let lists = [vec![1, 2], vec![], vec![3, 4, 5], vec![6], vec![]];
+        let offsets = lists.iter().cloned().collect::<Offsets<Vec<i32>>>();
+        for first in 0..=lists.len() {
+            for second in 0..=lists.len() {
+                let mut expected = lists.iter().cloned();
+                let mut iter = offsets.clone().into_iter_owned();
+                assert_eq!(iter.nth(first), expected.nth(first));
+                assert_eq!(iter.len(), expected.len());
+                assert_eq!(iter.nth(second), expected.nth(second));
+                assert_eq!(by_next(iter), by_next(expected));
+            }
+        }
+        assert_eq!(offsets.into_iter_owned().nth(usize::MAX), None);
     }
 
     #[test]
