@@ -9,7 +9,7 @@ use core::{
 use crate::{
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        IndexedOwnedRange, TryReserveError, indexed_owned_range, owned::IntoOwned,
+        IndexedOwnedRange, TryReserveError, owned::IntoOwned,
     },
     length::Length,
 };
@@ -229,7 +229,7 @@ impl<C: Collection, const N: usize> Collection for Flatten<C, N> {
 
     #[inline]
     fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
-        indexed_owned_range(self, range)
+        self.indexed_owned_range(range)
     }
 
     type Iter<'collection>

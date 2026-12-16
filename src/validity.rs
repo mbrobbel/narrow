@@ -11,7 +11,7 @@ use crate::{
     buffer::{Buffer, VecBuffer},
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        IndexedOwnedRange, TryReserveError, indexed_owned_range,
+        IndexedOwnedRange, TryReserveError,
         slice::{SliceOwnedRange, slice_owned},
         view::AsView,
     },
@@ -405,7 +405,7 @@ impl<T: Collection, Storage: Buffer> Collection for Validity<T, Storage> {
 
     #[inline]
     fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
-        indexed_owned_range(self, range)
+        self.indexed_owned_range(range)
     }
 
     type Iter<'collection>

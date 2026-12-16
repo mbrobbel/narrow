@@ -19,7 +19,7 @@ use crate::{
     buffer::{Buffer, BufferRef, VecBuffer},
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        IndexedOwnedRange, TryReserveError, indexed_owned_range, owned::IntoOwned,
+        IndexedOwnedRange, TryReserveError, owned::IntoOwned,
     },
     fixed_size::FixedSize,
     length::Length,
@@ -563,7 +563,7 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U: FromIterator<T::Owne
 
     #[inline]
     fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
-        indexed_owned_range(self, range)
+        self.indexed_owned_range(range)
     }
 
     type Iter<'collection>
@@ -1327,7 +1327,7 @@ mod tests {
         type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
 
         fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
-            indexed_owned_range(self, range)
+            self.indexed_owned_range(range)
         }
 
         type Iter<'collection> = iter::Copied<slice::Iter<'collection, i32>>;
@@ -1458,7 +1458,7 @@ mod tests {
         type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
 
         fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
-            indexed_owned_range(self, range)
+            self.indexed_owned_range(range)
         }
 
         type Iter<'collection> = iter::Copied<slice::Iter<'collection, i32>>;

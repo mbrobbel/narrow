@@ -10,7 +10,7 @@ use crate::{
     buffer::Buffer,
     collection::{
         Collection, CollectionAllocIn, CollectionRealloc, IndexedOwnedRange, TryReserveError,
-        indexed_owned_range, owned::IntoOwned, view::AsView,
+        owned::IntoOwned, view::AsView,
     },
     layout::{ArrayItem, MemoryLayout},
     length::Length,
@@ -130,7 +130,7 @@ impl<T: Unit> Collection for Nulls<T> {
     }
     #[inline]
     fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
-        indexed_owned_range(self, range)
+        self.indexed_owned_range(range)
     }
     fn iter_views(&self) -> Self::Iter<'_> {
         repeat_n(T::default(), self.len)

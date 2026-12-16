@@ -19,7 +19,7 @@ use std::{
 
 use narrow::{
     buffer::Buffer,
-    collection::{Collection, IndexedOwnedRange, indexed_owned_range},
+    collection::{Collection, IndexedOwnedRange},
     fixed_size::FixedSize,
     length::Length,
 };
@@ -133,7 +133,7 @@ impl<T: FixedSize> Collection for Swap<T> {
     type OwnedRange<'collection> = IndexedOwnedRange<'collection, Self>;
 
     fn iter_owned_range(&self, range: core::ops::Range<usize>) -> Self::OwnedRange<'_> {
-        indexed_owned_range(self, range)
+        self.indexed_owned_range(range)
     }
 
     type Iter<'collection>

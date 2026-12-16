@@ -83,7 +83,7 @@ pub trait Collection: Length {
     ///
     /// An [`OffsetView`](crate::offset::OffsetView) uses its child's range
     /// iterator as its [`Self::IntoIter`]. Collections without a specialized
-    /// iterator can use [`IndexedOwnedRange`] and [`indexed_owned_range`].
+    /// iterator can use [`IndexedOwnedRange`] and [`Self::indexed_owned_range`].
     type OwnedRange<'collection>: ExactSizeIterator<Item = Self::Owned>
         + DoubleEndedIterator
         + FusedIterator
@@ -111,6 +111,36 @@ pub trait Collection: Length {
     /// assert_eq!(values.iter_owned_range(1..3).collect::<Vec<_>>(), [2, 3]);
     /// ```
     fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_>;
+
+    /// Iterates over a range by converting each [`Self::view`] into an owned item.
+    ///
+    /// Implementations that use [`IndexedOwnedRange`] as their [`Self::OwnedRange`]
+    /// can delegate [`Self::iter_owned_range`] to this method.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is reversed or out of bounds, or an item is missing
+    /// when the iterator reads it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use narrow::collection::Collection;
+    ///
+    /// let items = [1, 2, 3];
+    /// assert_eq!(items.indexed_owned_range(1..3).rev().collect::<Vec<_>>(), [3, 2]);
+    /// ```
+    #[inline]
+    fn indexed_owned_range(&self, range: Range<usize>) -> IndexedOwnedRange<'_, Self> {
+        assert!(
+            range.start <= range.end && range.end <= self.len(),
+            "invalid range"
+        );
+        let len = range.len();
+        range
+            .zip(iter::repeat_n(self, len))
+            .map(|(index, collection)| collection.view(index).expect("index in range").into_owned())
+    }
 
     /// Iterator over referenced items in this collection.
     type Iter<'collection>: Iterator<Item = Self::View<'collection>>
@@ -150,36 +180,6 @@ pub trait Collection: Length {
 /// An owned range that looks up each item with [`Collection::view`].
 pub type IndexedOwnedRange<'a, C> =
     Map<Zip<Range<usize>, RepeatN<&'a C>>, fn((usize, &'a C)) -> <C as Collection>::Owned>;
-
-/// Implements [`Collection::iter_owned_range`] using indexed access.
-///
-/// # Panics
-///
-/// Panics if the range is reversed or out of bounds, or an item is missing
-/// when the iterator reads it.
-///
-/// # Examples
-///
-/// ```
-/// use narrow::collection::indexed_owned_range;
-///
-/// let items = [1, 2, 3];
-/// assert_eq!(indexed_owned_range(&items, 1..3).rev().collect::<Vec<_>>(), [3, 2]);
-/// ```
-#[inline]
-pub fn indexed_owned_range<C: Collection>(
-    data: &C,
-    range: Range<usize>,
-) -> IndexedOwnedRange<'_, C> {
-    assert!(
-        range.start <= range.end && range.end <= data.len(),
-        "invalid range"
-    );
-    let len = range.len();
-    range
-        .zip(iter::repeat_n(data, len))
-        .map(|(index, collection)| collection.view(index).expect("index in range").into_owned())
-}
 
 /// Immutable access to a physical child collection.
 ///
