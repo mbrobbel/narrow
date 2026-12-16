@@ -2,6 +2,7 @@ extern crate alloc;
 
 use crate::collection::slice::SliceViews;
 use alloc::rc::Rc;
+use core::ops::Range;
 
 use crate::collection::{Collection, slice::SliceIntoIter, view::AsView};
 
@@ -15,6 +16,16 @@ impl<T: for<'any> AsView<'any>> Collection for Rc<[T]> {
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
         self.get(index).map(AsView::as_view)
+    }
+
+    type OwnedRange<'collection>
+        = <T as AsView<'collection>>::SliceOwned
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        T::slice_owned(&self[range])
     }
 
     type Iter<'collection>

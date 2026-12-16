@@ -1,6 +1,9 @@
 //! An iterator that packs boolean values.
 
-use core::{borrow::Borrow, iter::Fuse};
+use core::{
+    borrow::Borrow,
+    iter::{Fuse, Peekable},
+};
 
 use super::bytes_for_bits;
 
@@ -18,7 +21,7 @@ where
     ///
     /// Fused: once the inner iterator returns `None`, items it might yield
     /// afterwards must not be packed at positions following the gap.
-    iter: Fuse<I>,
+    iter: Peekable<Fuse<I>>,
     /// Number of items packed so far.
     bits: usize,
 }
@@ -28,6 +31,16 @@ where
     I: Iterator<Item = T>,
     T: Borrow<bool>,
 {
+    /// Packs the remaining items of a peekable fused iterator.
+    pub(super) fn new(iter: Peekable<Fuse<I>>) -> Self {
+        Self { iter, bits: 0 }
+    }
+
+    /// Checks for a remaining bit without packing a full byte.
+    pub(super) fn has_more(&mut self) -> bool {
+        self.iter.peek().is_some()
+    }
+
     /// Returns the number of items packed so far.
     pub(crate) const fn bits(&self) -> usize {
         self.bits
@@ -50,13 +63,13 @@ where
             self.iter
                 .by_ref()
                 .take(8)
-                .fold((0_u8, 0_u8), |(byte, bit_position), next| {
+                .fold((0_u8, 0_usize), |(byte, bit_position), next| {
                     (
                         byte | (u8::from(*next.borrow()) << bit_position),
                         bit_position.strict_add(1),
                     )
                 });
-        self.bits = self.bits.strict_add(usize::from(bits));
+        self.bits = self.bits.strict_add(bits);
         (bits != 0).then_some(byte)
     }
 
@@ -91,10 +104,7 @@ where
     where
         Self: Sized,
     {
-        BitPacked {
-            iter: self.fuse(),
-            bits: 0,
-        }
+        BitPacked::new(self.fuse().peekable())
     }
 }
 

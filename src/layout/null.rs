@@ -3,13 +3,14 @@
 use core::{
     iter::{RepeatN, repeat_n},
     marker::PhantomData,
+    ops::Range,
 };
 
 use crate::{
     buffer::Buffer,
     collection::{
-        AllocError, Collection, CollectionAllocIn, CollectionRealloc, owned::IntoOwned,
-        view::AsView,
+        Collection, CollectionAllocIn, CollectionRealloc, IndexedOwnedRange, TryReserveError,
+        owned::IntoOwned, view::AsView,
     },
     layout::{ArrayItem, MemoryLayout},
     length::Length,
@@ -62,6 +63,12 @@ impl IntoOwned<()> for () {
 impl<'a> AsView<'a> for () {
     type View = Self;
     fn as_view(&'a self) {}
+
+    type SliceOwned = core::iter::Copied<core::slice::Iter<'a, Self>>;
+
+    fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+        slice.iter().copied()
+    }
 }
 
 /// A sequence containing only nulls, without allocated buffers.
@@ -115,10 +122,15 @@ impl<T: Unit> MemoryLayout for Nulls<T> {}
 impl<T: Unit> Collection for Nulls<T> {
     type Owned = T;
     type View<'a> = T;
+    type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
     type Iter<'a> = RepeatN<T>;
     type IntoIter = RepeatN<T>;
     fn view(&self, index: usize) -> Option<T> {
         (index < self.len).then(T::default)
+    }
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.indexed_owned_range(range)
     }
     fn iter_views(&self) -> Self::Iter<'_> {
         repeat_n(T::default(), self.len)
@@ -144,13 +156,16 @@ impl<T: Unit> CollectionAllocIn for Nulls<T> {
     fn with_capacity_in(_: usize, (): ()) -> Self {
         Self::default()
     }
-    fn try_with_capacity_in(_: usize, (): ()) -> Result<Self, AllocError> {
+    fn try_with_capacity_in(_: usize, (): ()) -> Result<Self, TryReserveError> {
         Ok(Self::default())
     }
     fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, (): ()) -> Self {
         iter.into_iter().collect()
     }
-    fn try_from_iter_in<I: IntoIterator<Item = T>>(iter: I, (): ()) -> Result<Self, AllocError> {
+    fn try_from_iter_in<I: IntoIterator<Item = T>>(
+        iter: I,
+        (): (),
+    ) -> Result<Self, TryReserveError> {
         let mut values = Self::default();
         values.try_extend(iter)?;
         Ok(values)
@@ -158,20 +173,22 @@ impl<T: Unit> CollectionAllocIn for Nulls<T> {
 }
 impl<T: Unit> CollectionRealloc for Nulls<T> {
     fn allocator(&self) {}
-    fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+    fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         self.len
             .checked_add(additional)
             .map(|_| ())
-            .ok_or(AllocError)
+            .ok_or(TryReserveError::CapacityOverflow)
     }
     fn reserve(&mut self, additional: usize) {
         self.try_reserve(additional)
             .expect("null length exceeds usize");
     }
-    fn try_extend<I: IntoIterator<Item = T>>(&mut self, iter: I) -> Result<(), AllocError> {
+    fn try_extend<I: IntoIterator<Item = T>>(&mut self, iter: I) -> Result<(), TryReserveError> {
         let mut len = self.len;
         for _ in iter {
-            len = len.checked_add(1).ok_or(AllocError)?;
+            len = len
+                .checked_add(1)
+                .ok_or(TryReserveError::CapacityOverflow)?;
         }
         self.len = len;
         Ok(())
@@ -199,6 +216,43 @@ mod tests {
         round_trip::<Array<Option<Vec<()>>>, _>([Some(vec![()]), None]);
     }
     #[test]
+    fn owned_range_converts_units_lazily() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DEFAULTS: AtomicUsize = AtomicUsize::new(0);
+        static CONVERSIONS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct Marker;
+
+        impl Default for Marker {
+            fn default() -> Self {
+                DEFAULTS.fetch_add(1, Ordering::Relaxed);
+                Self
+            }
+        }
+
+        impl IntoOwned<Self> for Marker {
+            fn into_owned(self) -> Self {
+                CONVERSIONS.fetch_add(1, Ordering::Relaxed);
+                self
+            }
+        }
+
+        impl Unit for Marker {}
+
+        let nulls = Nulls::<Marker>::new(3);
+        assert_eq!(nulls.iter_owned_range(3..3).next(), None);
+        let mut values = nulls.iter_owned_range(1..3);
+        assert_eq!(DEFAULTS.load(Ordering::Relaxed), 0);
+        assert_eq!(values.next_back(), Some(Marker));
+        assert_eq!(CONVERSIONS.load(Ordering::Relaxed), 1);
+        assert_eq!(values.next(), Some(Marker));
+        assert_eq!(DEFAULTS.load(Ordering::Relaxed), 2);
+        assert_eq!(CONVERSIONS.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn custom_unit() {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         struct Marker;
@@ -212,6 +266,12 @@ mod tests {
             type View = Self;
             fn as_view(&'a self) -> Self {
                 *self
+            }
+
+            type SliceOwned = core::iter::Copied<core::slice::Iter<'a, Self>>;
+
+            fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+                slice.iter().copied()
             }
         }
         impl ArrayItem for Marker {
@@ -239,11 +299,20 @@ mod tests {
         let mut values = Nulls::<()>::new(usize::MAX);
         assert_eq!(values.view(usize::MAX), None);
         assert_eq!(values.view(usize::MAX - 1), Some(()));
-        assert_eq!(values.try_reserve(1), Err(AllocError));
-        assert_eq!(values.try_extend([()]), Err(AllocError));
+        assert_eq!(
+            values.try_reserve(1),
+            Err(TryReserveError::CapacityOverflow)
+        );
+        assert_eq!(
+            values.try_extend([()]),
+            Err(TryReserveError::CapacityOverflow)
+        );
         assert_eq!(values.len(), usize::MAX);
         let mut almost_full = Nulls::<()>::new(usize::MAX - 1);
-        assert_eq!(almost_full.try_extend([(); 2]), Err(AllocError));
+        assert_eq!(
+            almost_full.try_extend([(); 2]),
+            Err(TryReserveError::CapacityOverflow)
+        );
         assert_eq!(almost_full.len(), usize::MAX - 1);
         values.truncate(2);
         values.extend([()]);
