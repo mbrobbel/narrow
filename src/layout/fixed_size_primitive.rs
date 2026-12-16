@@ -1,4 +1,4 @@
-use core::{fmt::Debug, iter::FusedIterator, ops::Range};
+use core::{fmt::Debug, ops::Range};
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
@@ -154,12 +154,13 @@ impl<T: FixedSize, Nulls: Nullability, Storage: Buffer> Collection
         self.0.view(index)
     }
 
+    type OwnedRange<'collection>
+        = <Nulls::Collection<Storage::For<T>, Storage> as Collection>::OwnedRange<'collection>
+    where
+        Self: 'collection;
+
     #[inline]
-    fn iter_owned_range(
-        &self,
-        range: Range<usize>,
-    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
-    {
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
         self.0.iter_owned_range(range)
     }
 

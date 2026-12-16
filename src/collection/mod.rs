@@ -13,7 +13,12 @@ pub mod vec;
 
 pub mod flatten;
 
-use core::{alloc::AllocError, fmt, iter::FusedIterator, ops::Range};
+use core::{
+    alloc::AllocError,
+    fmt,
+    iter::{self, FusedIterator, Map, RepeatN, Zip},
+    ops::Range,
+};
 
 use crate::{collection::owned::IntoOwned, length::Length};
 
@@ -74,10 +79,23 @@ pub trait Collection: Length {
         self.view(index).map(IntoOwned::into_owned)
     }
 
+    /// Iterator that borrows a range of this collection and yields owned items.
+    ///
+    /// An [`OffsetView`](crate::offset::OffsetView) uses its child's range
+    /// iterator as its [`Self::IntoIter`]. Collections without a specialized
+    /// iterator can use [`IndexedOwnedRange`] and [`indexed_owned_range`].
+    type OwnedRange<'collection>: ExactSizeIterator<Item = Self::Owned>
+        + DoubleEndedIterator
+        + FusedIterator
+        + Clone
+    where
+        Self: 'collection;
+
     /// Iterates over the owned items in `range` in order.
     ///
-    /// The default converts each [`Self::view`] into an owned item. Contiguous
-    /// collections can copy from a single slice when materializing a list row.
+    /// Each item is equivalent to converting [`Self::view`] into an owned
+    /// value. Contiguous collections can iterate over a single slice.
+    /// Prefer converting items lazily so callers can consume just a prefix.
     ///
     /// # Panics
     ///
@@ -92,18 +110,7 @@ pub trait Collection: Length {
     /// let values = [1, 2, 3];
     /// assert_eq!(values.iter_owned_range(1..3).collect::<Vec<_>>(), [2, 3]);
     /// ```
-    #[inline]
-    fn iter_owned_range(
-        &self,
-        range: Range<usize>,
-    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
-    {
-        assert!(
-            range.start <= range.end && range.end <= self.len(),
-            "invalid range"
-        );
-        range.map(move |index| self.view(index).expect("index in range").into_owned())
-    }
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_>;
 
     /// Iterator over referenced items in this collection.
     type Iter<'collection>: Iterator<Item = Self::View<'collection>>
@@ -124,7 +131,10 @@ pub trait Collection: Length {
     /// Iterator over owned items in this collection.
     type IntoIter: ExactSizeIterator<Item = Self::Owned>;
 
-    /// Returns an iterator over items in this collection.
+    /// Consumes the collection and yields owned items.
+    ///
+    /// A collection such as a `Vec` can move out its items. A borrowed
+    /// collection such as an offset row materializes owned values from views.
     ///
     /// # Examples
     ///
@@ -135,6 +145,40 @@ pub trait Collection: Length {
     /// assert_eq!(values, [1, 2]);
     /// ```
     fn into_iter_owned(self) -> Self::IntoIter;
+}
+
+/// An owned range that looks up each item with [`Collection::view`].
+pub type IndexedOwnedRange<'a, C> =
+    Map<Zip<Range<usize>, RepeatN<&'a C>>, fn((usize, &'a C)) -> <C as Collection>::Owned>;
+
+/// Implements [`Collection::iter_owned_range`] using indexed access.
+///
+/// # Panics
+///
+/// Panics if the range is reversed or out of bounds, or an item is missing
+/// when the iterator reads it.
+///
+/// # Examples
+///
+/// ```
+/// use narrow::collection::indexed_owned_range;
+///
+/// let items = [1, 2, 3];
+/// assert_eq!(indexed_owned_range(&items, 1..3).rev().collect::<Vec<_>>(), [3, 2]);
+/// ```
+#[inline]
+pub fn indexed_owned_range<C: Collection>(
+    data: &C,
+    range: Range<usize>,
+) -> IndexedOwnedRange<'_, C> {
+    assert!(
+        range.start <= range.end && range.end <= data.len(),
+        "invalid range"
+    );
+    let len = range.len();
+    range
+        .zip(iter::repeat_n(data, len))
+        .map(|(index, collection)| collection.view(index).expect("index in range").into_owned())
 }
 
 /// Immutable access to a physical child collection.

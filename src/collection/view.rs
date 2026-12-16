@@ -2,6 +2,10 @@ extern crate alloc;
 
 use crate::{collection::owned::IntoOwned, fixed_size::FixedSize};
 use alloc::vec::Vec;
+use core::{
+    iter::{Cloned, Copied, FusedIterator},
+    slice::Iter,
+};
 
 /// Convert items into views.
 ///
@@ -33,6 +37,28 @@ pub trait AsView<'collection>: Sized {
     /// assert_eq!(values.as_view(), &[1, 2]);
     /// ```
     fn as_view(&'collection self) -> Self::View;
+
+    /// Iterator that materializes the values of a borrowed slice.
+    ///
+    /// Custom implementations can use [`SliceOwnedRange`](super::slice::SliceOwnedRange)
+    /// with [`slice_owned`](super::slice::slice_owned) to convert items through their views.
+    type SliceOwned: ExactSizeIterator<Item = Self> + DoubleEndedIterator + FusedIterator + Clone
+    where
+        Self: 'collection;
+
+    /// Yields one owned value per item, in order, equivalent to calling
+    /// [`AsView::as_view`] and [`IntoOwned::into_owned`] on each item.
+    /// Scalars can use [`copied()`](Iterator::copied) to avoid a call per value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use narrow::collection::view::AsView;
+    ///
+    /// let mut values = u32::slice_owned(&[1, 2]);
+    /// assert_eq!(values.next_back(), Some(2));
+    /// ```
+    fn slice_owned(slice: &'collection [Self]) -> Self::SliceOwned;
 }
 
 impl<'a> AsView<'a> for bool {
@@ -40,6 +66,12 @@ impl<'a> AsView<'a> for bool {
 
     fn as_view(&'a self) -> bool {
         *self
+    }
+
+    type SliceOwned = Copied<Iter<'a, Self>>;
+
+    fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+        slice.iter().copied()
     }
 }
 
@@ -50,6 +82,12 @@ impl<'a, T: FixedSize> AsView<'a> for T {
     fn as_view(&'a self) -> T {
         *self
     }
+
+    type SliceOwned = Copied<Iter<'a, Self>>;
+
+    fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+        slice.iter().copied()
+    }
 }
 
 #[diagnostic::do_not_recommend]
@@ -59,6 +97,12 @@ impl<'a, T: 'a + Clone, const N: usize> AsView<'a> for [T; N] {
     fn as_view(&'a self) -> &'a [T; N] {
         self
     }
+
+    type SliceOwned = Cloned<Iter<'a, Self>>;
+
+    fn slice_owned(slice: &'a [Self]) -> Self::SliceOwned {
+        slice.iter().cloned()
+    }
 }
 
 impl<'collection, T: Clone + 'collection> AsView<'collection> for Vec<T> {
@@ -66,6 +110,12 @@ impl<'collection, T: Clone + 'collection> AsView<'collection> for Vec<T> {
 
     fn as_view(&'collection self) -> Self::View {
         self
+    }
+
+    type SliceOwned = Cloned<Iter<'collection, Self>>;
+
+    fn slice_owned(slice: &'collection [Self]) -> Self::SliceOwned {
+        slice.iter().cloned()
     }
 }
 

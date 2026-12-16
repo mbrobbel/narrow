@@ -11,6 +11,7 @@ use core::{
     borrow::{Borrow, BorrowMut},
     fmt::{self, Debug},
     iter,
+    ops::Range,
 };
 
 use packed::BitPackedExt;
@@ -582,6 +583,16 @@ impl<Storage: Buffer> Collection for Bitmap<Storage> {
             .map(|byte| byte & (1 << self.bit_index(index)) != 0)
     }
 
+    type OwnedRange<'collection>
+        = BitmapIter<&'collection [u8]>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.iter_range(range)
+    }
+
     type Iter<'collection>
         = <&'collection Self as IntoIterator>::IntoIter
     where
@@ -977,6 +988,21 @@ mod tests {
         assert_eq!(bitmap.view(4), Some(false));
         assert_eq!(bitmap.view(5), Some(true));
         assert_eq!(bitmap.buffer.as_slice(), &[0b1110_1111]);
+    }
+
+    #[test]
+    fn owned_range_uses_logical_bit_indices() {
+        extern crate std;
+        use std::panic::catch_unwind;
+
+        let bitmap = Bitmap::<SliceBuffer>::from_parts(&[0b1000_0000, 0b0000_0010], 6, 5);
+        let mut bits: BitmapIter<&[u8]> = bitmap.iter_owned_range(1..5);
+        assert_eq!(bits.next_back(), Some(true));
+        assert_eq!(bits.collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(bitmap.iter_owned_range(6..6).next(), None);
+        for range in [Range { start: 2, end: 1 }, 0..7, 7..7] {
+            assert!(catch_unwind(|| bitmap.iter_owned_range(range)).is_err());
+        }
     }
 
     #[test]

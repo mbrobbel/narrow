@@ -9,7 +9,7 @@ use core::{
 use crate::{
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
-        TryReserveError, owned::IntoOwned,
+        IndexedOwnedRange, TryReserveError, indexed_owned_range, owned::IntoOwned,
     },
     length::Length,
 };
@@ -220,6 +220,16 @@ impl<C: Collection, const N: usize> Collection for Flatten<C, N> {
                     .expect("chunk is within the child")
             }))
         })
+    }
+
+    type OwnedRange<'collection>
+        = IndexedOwnedRange<'collection, Self>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        indexed_owned_range(self, range)
     }
 
     type Iter<'collection>

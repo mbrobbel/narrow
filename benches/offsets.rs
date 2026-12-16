@@ -152,6 +152,14 @@ fn main() {
             .map(|item| black_box(item).len())
             .sum::<usize>()
     });
+    bench("long into_iter_owned extend", || {
+        let mut row = Vec::<u32>::new();
+        for item in black_box(&long).iter_views() {
+            row.clear();
+            row.extend(item.into_iter_owned());
+            black_box(&row);
+        }
+    });
     bench("256-value slices to_vec (baseline)", || {
         black_box(&wide_lists)
             .iter()
@@ -171,10 +179,10 @@ fn main() {
             .map(|item| black_box(item.into_iter_owned().collect::<Vec<u32>>()).len())
             .sum::<usize>()
     });
-    bench("256-value iter_owned collect", || {
-        black_box(&wide)
+    bench("256-value array into_iter_owned collect", || {
+        black_box(&wide_array)
             .iter_views()
-            .map(|item| black_box(item.iter_owned().collect::<Vec<u32>>()).len())
+            .map(|item| black_box(item.into_iter_owned().collect::<Vec<u32>>()).len())
             .sum::<usize>()
     });
     bench("256-value array iter_views into_owned", || {
@@ -192,11 +200,11 @@ fn main() {
             black_box(&row);
         }
     });
-    bench("256-value iter_owned extend", || {
+    bench("256-value array into_iter_owned extend", || {
         let mut row = Vec::<u32>::with_capacity(WIDE_ITEM_LEN);
-        for item in black_box(&wide).iter_views() {
+        for item in black_box(&wide_array).iter_views() {
             row.clear();
-            row.extend(item.iter_owned());
+            row.extend(item.into_iter_owned());
             black_box(&row);
         }
     });

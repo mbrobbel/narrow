@@ -1,8 +1,8 @@
 extern crate alloc;
 
-use crate::collection::slice::{SliceViews, iter_owned};
+use crate::collection::slice::SliceViews;
 use alloc::{boxed::Box, vec::Vec};
-use core::{iter::FusedIterator, ops::Range};
+use core::ops::Range;
 
 use crate::collection::{Collection, CollectionAllocIn, TryReserveError, view::AsView};
 
@@ -18,13 +18,14 @@ impl<T: for<'any> AsView<'any>> Collection for Box<[T]> {
         self.get(index).map(AsView::as_view)
     }
 
+    type OwnedRange<'collection>
+        = <T as AsView<'collection>>::SliceOwned
+    where
+        Self: 'collection;
+
     #[inline]
-    fn iter_owned_range(
-        &self,
-        range: Range<usize>,
-    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
-    {
-        iter_owned(&self[range])
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        T::slice_owned(&self[range])
     }
 
     type Iter<'collection>

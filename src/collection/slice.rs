@@ -2,10 +2,12 @@ use core::{borrow::Borrow, iter::FusedIterator, marker::PhantomData, ops::Range,
 
 use crate::collection::{Collection, owned::IntoOwned, view::AsView};
 
+/// An iterator that converts each view in a slice to an owned item.
+pub type SliceOwnedRange<'a, T> = core::iter::Map<slice::Iter<'a, T>, fn(&'a T) -> T>;
+
+/// Implements [`AsView::slice_owned`] by converting each item's view.
 #[inline]
-pub(super) fn iter_owned<T: for<'any> AsView<'any>>(
-    slice: &[T],
-) -> impl ExactSizeIterator<Item = T> + DoubleEndedIterator + FusedIterator + Clone {
+pub fn slice_owned<'a, T: AsView<'a>>(slice: &'a [T]) -> SliceOwnedRange<'a, T> {
     slice.iter().map(|value| value.as_view().into_owned())
 }
 
@@ -21,13 +23,14 @@ impl<T: for<'any> AsView<'any>> Collection for &[T] {
         self.get(index).map(AsView::as_view)
     }
 
+    type OwnedRange<'collection>
+        = <T as AsView<'collection>>::SliceOwned
+    where
+        Self: 'collection;
+
     #[inline]
-    fn iter_owned_range(
-        &self,
-        range: Range<usize>,
-    ) -> impl ExactSizeIterator<Item = Self::Owned> + DoubleEndedIterator + FusedIterator + Clone
-    {
-        iter_owned(&self[range])
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        T::slice_owned(&self[range])
     }
 
     type Iter<'collection>
@@ -128,20 +131,24 @@ pub struct SliceIntoIter<T, U> {
     _ty: PhantomData<U>,
 }
 
-impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice, View: IntoOwned<U>>> SliceIntoIter<T, U> {
+impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice>> SliceIntoIter<T, U> {
     /// Returns an iterator over the remaining items, without advancing this
     /// iterator.
     ///
     /// Consuming methods delegate to it so they run over the slice iterator
     /// directly, keeping its specializations, such as those of `collect`.
     fn remaining(&self) -> impl Iterator<Item = U> {
-        iter_owned(self.slice.borrow().get(self.index..).unwrap_or_default())
+        // Keep the conversion statically dispatched when folding the slice.
+        self.slice
+            .borrow()
+            .get(self.index..)
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item.as_view().into_owned())
     }
 }
 
-impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice, View: IntoOwned<U>>> Iterator
-    for SliceIntoIter<T, U>
-{
+impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice>> Iterator for SliceIntoIter<T, U> {
     type Item = U;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -168,10 +175,7 @@ impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice, View: IntoOwned<U>>> Iterator
     }
 }
 
-impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice, View: IntoOwned<U>>> ExactSizeIterator
-    for SliceIntoIter<T, U>
-{
-}
+impl<T: Borrow<[U]>, U: for<'slice> AsView<'slice>> ExactSizeIterator for SliceIntoIter<T, U> {}
 
 impl<T, U> From<T> for SliceIntoIter<T, U> {
     fn from(slice: T) -> Self {
