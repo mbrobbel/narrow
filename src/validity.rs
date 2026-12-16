@@ -705,7 +705,11 @@ mod tests {
 
     /// Non-default allocator handle used to verify lazy bitmap allocation.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    struct TestAllocator(u8);
+    enum TestAllocator {
+        Growable,
+        RejectExtensions,
+        RejectMutation,
+    }
 
     /// Buffer whose collections retain a [`TestAllocator`].
     #[derive(Clone, Copy, Debug, Default)]
@@ -732,6 +736,7 @@ mod tests {
 
     impl<T> BorrowMut<[T]> for TestCollection<T> {
         fn borrow_mut(&mut self) -> &mut [T] {
+            assert_ne!(self.allocator, TestAllocator::RejectMutation);
             &mut self.values
         }
     }
@@ -821,6 +826,7 @@ mod tests {
 
     impl<T: FixedSize> Extend<T> for TestCollection<T> {
         fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            assert_ne!(self.allocator, TestAllocator::RejectExtensions);
             self.values.extend(iter);
         }
     }
@@ -838,6 +844,9 @@ mod tests {
             &mut self,
             iter: I,
         ) -> Result<(), TryReserveError> {
+            if self.allocator == TestAllocator::RejectExtensions {
+                return Err(core::alloc::AllocError.into());
+            }
             let items = iter.into_iter();
             let (additional, _) = items.size_hint();
             self.try_reserve(additional)?;
@@ -936,7 +945,7 @@ mod tests {
 
     #[test]
     fn materializes_with_the_collection_allocator() {
-        let allocator = TestAllocator(7);
+        let allocator = TestAllocator::Growable;
         let collection = TestCollection::from_iter_in([1_i32, 2], allocator.clone());
         let mut validity = Validity::<_, TestBuffer>::from_collection(collection);
 
@@ -944,6 +953,58 @@ mod tests {
 
         let (_, bitmap) = validity.into_parts();
         assert_eq!(bitmap.expect("materialized bitmap").allocator(), allocator);
+    }
+
+    #[test]
+    fn empty_extend_leaves_validity_bytes_untouched() {
+        for len in [3, 8] {
+            let bytes = TestCollection::from_iter_in([u8::MAX], TestAllocator::RejectMutation);
+            let mut bitmap = Bitmap::<TestBuffer>::from_parts(bytes, len, 0);
+            bitmap.extend(iter::empty::<bool>());
+            bitmap.try_extend([]).expect("no storage needed");
+            assert_eq!(bitmap.len(), len);
+        }
+    }
+
+    #[test]
+    fn extend_reuses_validity_bytes() {
+        let values = TestCollection::from_iter_in([1_i32; 16], TestAllocator::Growable);
+        let bitmap =
+            Bitmap::<TestBuffer>::from_iter_in([true; 16], TestAllocator::RejectExtensions);
+        let mut validity = Validity::from_parts(values, bitmap);
+        validity.truncate(3);
+        validity.extend([None; 5]);
+        validity.try_extend([None; 8]).expect("already allocated");
+        assert_eq!(validity.len(), 16);
+        assert!(validity.iter_views().skip(3).all(|value| value.is_none()));
+    }
+
+    #[test]
+    fn bitmap_reuses_spare_bytes_after_failed_growth() {
+        let bytes = TestCollection::from_iter_in([u8::MAX; 2], TestAllocator::RejectExtensions);
+        let mut bitmap = Bitmap::<TestBuffer>::from_parts(bytes, 16, 0);
+        bitmap.truncate(3);
+
+        // A failed append after filling the partial byte and overwriting the
+        // spare byte must preserve the original three bits.
+        // The first bit requiring growth is enough to detect the failure.
+        let bits = iter::repeat_n(false, 14)
+            .chain(iter::once_with(|| panic!("read past failed append")))
+            .filter(|_| true);
+        assert_eq!(
+            bitmap.try_extend(bits),
+            Err(TryReserveError::AllocError(core::alloc::AllocError))
+        );
+        assert_eq!(bitmap.iter_views().collect::<Vec<_>>(), [true; 3]);
+
+        // No storage extension is needed if the remaining bits fit.
+        bitmap.extend([false; 5].into_iter().filter(|_| true));
+        bitmap
+            .try_extend([false; 8].into_iter().filter(|_| true))
+            .expect("already allocated");
+        let (buffer, len, _) = bitmap.into_parts();
+        assert_eq!(len, 16);
+        assert_eq!(buffer.values, [0b111, 0]);
     }
 
     #[test]
