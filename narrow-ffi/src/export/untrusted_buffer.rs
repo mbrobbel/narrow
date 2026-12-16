@@ -31,6 +31,7 @@ use super::ExportBuffer;
 struct Swapping;
 
 impl Buffer for Swapping {
+    type Alloc = ();
     type For<T: FixedSize> = Swap<T>;
 }
 

@@ -209,6 +209,7 @@ struct ArenaBuffer<'arena, const CAPACITY: usize, const CHUNKS: usize>(PhantomDa
 impl<'arena, const CAPACITY: usize, const CHUNKS: usize> Buffer
     for ArenaBuffer<'arena, CAPACITY, CHUNKS>
 {
+    type Alloc = ();
     type For<T: FixedSize> = ArenaCollection<'arena, T, CAPACITY, CHUNKS>;
 }
 

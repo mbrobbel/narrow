@@ -2,11 +2,14 @@ extern crate alloc;
 
 use crate::collection::slice::SliceViews;
 use alloc::{boxed::Box, vec::Vec};
-use core::ops::Range;
+use core::{
+    alloc::{AllocError, Allocator},
+    ops::Range,
+};
 
 use crate::collection::{Collection, CollectionAllocIn, TryReserveError, view::AsView};
 
-impl<T: for<'any> AsView<'any>> Collection for Box<[T]> {
+impl<T: for<'any> AsView<'any>, A: Allocator> Collection for Box<[T], A> {
     type View<'collection>
         = <T as AsView<'collection>>::View
     where
@@ -37,32 +40,56 @@ impl<T: for<'any> AsView<'any>> Collection for Box<[T]> {
         SliceViews::new(self)
     }
 
-    type IntoIter = <Box<[T]> as IntoIterator>::IntoIter;
+    type IntoIter = <Self as IntoIterator>::IntoIter;
 
     fn into_iter_owned(self) -> Self::IntoIter {
-        <Box<[T]> as IntoIterator>::into_iter(self)
+        <Self as IntoIterator>::into_iter(self)
     }
 }
 
-impl<T: for<'any> AsView<'any>> CollectionAllocIn for Box<[T]> {
-    type Alloc = ();
+impl<T: for<'any> AsView<'any>, A: Allocator + Clone> CollectionAllocIn for Box<[T], A> {
+    type Alloc = A;
 
-    fn with_capacity_in(capacity: usize, (): Self::Alloc) -> Self {
-        Vec::with_capacity(capacity).into_boxed_slice()
+    fn with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Self {
+        Vec::with_capacity_in(capacity, alloc).into_boxed_slice()
     }
 
-    fn from_iter_in<I: IntoIterator<Item = Self::Owned>>(iter: I, (): Self::Alloc) -> Self {
-        iter.into_iter().collect::<Vec<_>>().into_boxed_slice()
+    fn from_iter_in<I: IntoIterator<Item = Self::Owned>>(iter: I, alloc: Self::Alloc) -> Self {
+        let values = <Vec<T, A> as CollectionAllocIn>::from_iter_in(iter, alloc);
+        // An allocator that cannot provide a second buffer may still shrink.
+        box_without_shrinking(values).unwrap_or_else(Vec::into_boxed_slice)
     }
 
-    fn try_with_capacity_in(capacity: usize, (): Self::Alloc) -> Result<Self, TryReserveError> {
-        <Vec<T> as CollectionAllocIn>::try_with_capacity_in(capacity, ()).map(Vec::into_boxed_slice)
+    fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
+        let values = <Vec<T, A> as CollectionAllocIn>::try_with_capacity_in(capacity, alloc)?;
+        box_without_shrinking(values).map_err(|_| AllocError.into())
     }
 
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
-        (): Self::Alloc,
+        alloc: Self::Alloc,
     ) -> Result<Self, TryReserveError> {
-        <Vec<T> as CollectionAllocIn>::try_from_iter_in(iter, ()).map(Vec::into_boxed_slice)
+        let values = <Vec<T, A> as CollectionAllocIn>::try_from_iter_in(iter, alloc)?;
+        box_without_shrinking(values).map_err(|_| AllocError.into())
     }
+}
+
+/// Returns the original vector if an exact allocation is unavailable.
+fn box_without_shrinking<T, A: Allocator + Clone>(
+    values: Vec<T, A>,
+) -> Result<Box<[T], A>, Vec<T, A>> {
+    if size_of::<T>() == 0 || values.len() == values.capacity() {
+        return Ok(values.into_boxed_slice());
+    }
+
+    let mut exact = Vec::new_in(Vec::allocator(&values).clone());
+    // The length already fits in a vector. Even an exact reservation may
+    // provide more capacity than requested.
+    if exact.try_reserve_exact(values.len()).is_err() || exact.capacity() != values.len() {
+        return Err(values);
+    }
+    for value in values {
+        exact.push(value);
+    }
+    Ok(exact.into_boxed_slice())
 }

@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::hint::black_box;
+use std::{alloc::Global, hint::black_box};
 
 use common::bench;
 use narrow::{
@@ -147,7 +147,7 @@ fn main() {
     });
     bench("offsets try_from_iter_in 2 KiB byte rows", || {
         let rows = (0..BYTE_ROWS).map(|_| vec![0xab_u8; BYTE_ROW_LEN]);
-        <Offsets<Vec<u8>> as CollectionAllocIn>::try_from_iter_in(black_box(rows), ())
+        <Offsets<Vec<u8>> as CollectionAllocIn>::try_from_iter_in(black_box(rows), Global)
             .expect("allocation succeeds")
     });
     bench("vec try_extend u32", || {
@@ -158,7 +158,7 @@ fn main() {
     });
     bench("vec try_from_iter_in u32", || {
         let items = 0..u32::try_from(ITEMS).expect("fits");
-        <Vec<u32> as CollectionAllocIn>::try_from_iter_in(black_box(items), ())
+        <Vec<u32> as CollectionAllocIn>::try_from_iter_in(black_box(items), Global)
             .expect("allocation succeeds")
     });
     bench("offsets clone (baseline)", || black_box(&offsets).clone());

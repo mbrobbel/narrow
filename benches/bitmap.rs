@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::hint::black_box;
+use std::{alloc::Global, hint::black_box};
 
 use common::bench;
 use narrow::{
@@ -78,7 +78,7 @@ fn main() {
     bench("validity from_iter_in", || {
         Validity::<Vec<u8>>::from_iter_in(
             black_box(&bools).iter().map(|valid| valid.then_some(0_u8)),
-            (),
+            Global,
         )
     });
     bench("validity from_iter ([u32; 4])", || {

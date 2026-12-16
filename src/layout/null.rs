@@ -1,6 +1,10 @@
 //! The Arrow null layout: a length with no data or validity buffers.
 
+extern crate alloc;
+
+use alloc::alloc::Global;
 use core::{
+    fmt,
     iter::{RepeatN, repeat_n},
     marker::PhantomData,
     ops::Range,
@@ -21,9 +25,9 @@ use crate::{
 /// Implementations must represent one value, reproduced by `Default`. This
 /// includes `()` and fieldless structs. Implementing this trait alone does
 /// not select an array layout; an [`ArrayItem`] implementation selects
-/// `Nulls<Self>` explicitly. `IntoOwned<Self>` lets collection views return
-/// the unit value directly. Nesting a custom unit in a variable-size list
-/// also requires an [`AsView`] implementation for the item type.
+/// `Nulls<Self, Storage::Alloc>` explicitly. `IntoOwned<Self>` lets collection
+/// views return the unit value directly. Nesting a custom unit in a
+/// variable-size list also requires an [`AsView`] implementation.
 ///
 /// This is a semantic contract, not a memory-safety requirement: no unsafe
 /// code relies on it. Implementing it for a type with multiple values loses
@@ -43,7 +47,7 @@ use crate::{
 /// }
 /// impl Unit for Marker {}
 /// impl ArrayItem for Marker {
-///     type Memory<Storage: Buffer> = Nulls<Self>;
+///     type Memory<Storage: Buffer> = Nulls<Self, Storage::Alloc>;
 /// }
 /// let values = [Marker; 2].into_iter().collect::<Array<Marker>>();
 /// assert_eq!(values.owned(1), Some(Marker));
@@ -53,7 +57,7 @@ pub trait Unit: Copy + Default + IntoOwned<Self> + 'static {}
 impl Unit for () {}
 
 impl ArrayItem for () {
-    type Memory<Storage: Buffer> = Nulls;
+    type Memory<Storage: Buffer> = Nulls<(), Storage::Alloc>;
 }
 
 impl IntoOwned<()> for () {
@@ -75,9 +79,9 @@ impl<'a> AsView<'a> for () {
 ///
 /// Every slot is null, so the Arrow null count equals the length. Unlike
 /// other layouts, this has no backing buffer and does not implement
-/// `BufferRef`. Its allocator is `()`, independent of the selected storage;
-/// nesting under a nullable or variable-size parent requires storage whose
-/// allocator is also `()`.
+/// `BufferRef`. It retains the allocator handle so a parent layout can
+/// allocate related buffers, such as list offsets. The default [`Global`]
+/// handle occupies no space.
 ///
 /// ```
 /// use narrow::{array::Array, collection::Collection, layout::null::Nulls, length::Length};
@@ -96,9 +100,10 @@ impl<'a> AsView<'a> for () {
 /// use narrow::array::Array;
 /// let _: Array<Option<()>>;
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Nulls<T: Unit = ()> {
+#[derive(Clone, Copy, Default)]
+pub struct Nulls<T: Unit = (), A = Global> {
     len: usize,
+    alloc: A,
     item: PhantomData<T>,
 }
 
@@ -106,24 +111,67 @@ impl<T: Unit> Nulls<T> {
     /// Constructs a sequence of `len` nulls without allocating memory.
     #[must_use]
     pub const fn new(len: usize) -> Self {
-        Self {
-            len,
-            item: PhantomData,
-        }
+        Self::new_in(len, Global)
     }
 }
 
-impl<T: Unit> Length for Nulls<T> {
+impl<T: Unit, A> Nulls<T, A> {
+    /// Constructs `len` nulls and retains `alloc` for sibling buffers.
+    /// This takes constant time and allocates no memory.
+    #[must_use]
+    pub const fn new_in(len: usize, alloc: A) -> Self {
+        Self {
+            len,
+            alloc,
+            item: PhantomData,
+        }
+    }
+
+    /// Counts the new nulls before updating the length so overflow leaves it unchanged.
+    fn try_extend_len(&mut self, iter: impl IntoIterator<Item = T>) -> Result<(), TryReserveError> {
+        self.len = iter
+            .into_iter()
+            .try_fold(self.len, |len, _| len.checked_add(1))
+            .ok_or(TryReserveError::CapacityOverflow)?;
+        Ok(())
+    }
+}
+
+impl<T: Unit, A> fmt::Debug for Nulls<T, A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Nulls")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Unit, A> PartialEq for Nulls<T, A> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+    }
+}
+impl<T: Unit, A> Eq for Nulls<T, A> {}
+
+impl<T: Unit, A> Length for Nulls<T, A> {
     fn len(&self) -> usize {
         self.len
     }
 }
-impl<T: Unit> MemoryLayout for Nulls<T> {}
-impl<T: Unit> Collection for Nulls<T> {
+impl<T: Unit, A> MemoryLayout for Nulls<T, A> {}
+impl<T: Unit, A> Collection for Nulls<T, A> {
     type Owned = T;
-    type View<'a> = T;
-    type OwnedRange<'a> = IndexedOwnedRange<'a, Self>;
-    type Iter<'a> = RepeatN<T>;
+    type View<'a>
+        = T
+    where
+        Self: 'a;
+    type OwnedRange<'a>
+        = IndexedOwnedRange<'a, Self>
+    where
+        Self: 'a;
+    type Iter<'a>
+        = RepeatN<T>
+    where
+        Self: 'a;
     type IntoIter = RepeatN<T>;
     fn view(&self, index: usize) -> Option<T> {
         (index < self.len).then(T::default)
@@ -139,40 +187,45 @@ impl<T: Unit> Collection for Nulls<T> {
         repeat_n(T::default(), self.len)
     }
 }
-impl<T: Unit> Extend<T> for Nulls<T> {
+impl<T: Unit, A> Extend<T> for Nulls<T, A> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        self.try_extend(iter).expect("null length exceeds usize");
+        self.try_extend_len(iter)
+            .expect("null length exceeds usize");
     }
 }
-impl<T: Unit> FromIterator<T> for Nulls<T> {
+impl<T: Unit, A: Default> FromIterator<T> for Nulls<T, A> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let mut values = Self::default();
         values.extend(iter);
         values
     }
 }
-impl<T: Unit> CollectionAllocIn for Nulls<T> {
-    type Alloc = ();
-    fn with_capacity_in(_: usize, (): ()) -> Self {
-        Self::default()
+impl<T: Unit, A: Clone> CollectionAllocIn for Nulls<T, A> {
+    type Alloc = A;
+    fn with_capacity_in(_: usize, alloc: A) -> Self {
+        Self::new_in(0, alloc)
     }
-    fn try_with_capacity_in(_: usize, (): ()) -> Result<Self, TryReserveError> {
-        Ok(Self::default())
+    fn try_with_capacity_in(capacity: usize, alloc: A) -> Result<Self, TryReserveError> {
+        Ok(Self::with_capacity_in(capacity, alloc))
     }
-    fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, (): ()) -> Self {
-        iter.into_iter().collect()
+    fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, alloc: A) -> Self {
+        let mut values = Self::with_capacity_in(0, alloc);
+        values.extend(iter);
+        values
     }
     fn try_from_iter_in<I: IntoIterator<Item = T>>(
         iter: I,
-        (): (),
+        alloc: A,
     ) -> Result<Self, TryReserveError> {
-        let mut values = Self::default();
+        let mut values = Self::with_capacity_in(0, alloc);
         values.try_extend(iter)?;
         Ok(values)
     }
 }
-impl<T: Unit> CollectionRealloc for Nulls<T> {
-    fn allocator(&self) {}
+impl<T: Unit, A: Clone> CollectionRealloc for Nulls<T, A> {
+    fn allocator(&self) -> A {
+        self.alloc.clone()
+    }
     fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         self.len
             .checked_add(additional)
@@ -184,14 +237,7 @@ impl<T: Unit> CollectionRealloc for Nulls<T> {
             .expect("null length exceeds usize");
     }
     fn try_extend<I: IntoIterator<Item = T>>(&mut self, iter: I) -> Result<(), TryReserveError> {
-        let mut len = self.len;
-        for _ in iter {
-            len = len
-                .checked_add(1)
-                .ok_or(TryReserveError::CapacityOverflow)?;
-        }
-        self.len = len;
-        Ok(())
+        self.try_extend_len(iter)
     }
     fn truncate(&mut self, len: usize) {
         self.len = self.len.min(len);
@@ -215,6 +261,23 @@ mod tests {
         round_trip::<Array<Vec<()>>, _>([vec![], vec![(); 3], vec![()]]);
         round_trip::<Array<Option<Vec<()>>>, _>([Some(vec![()]), None]);
     }
+
+    #[test]
+    fn counting_nulls_does_not_require_a_cloneable_handle() {
+        fn append<Storage: Buffer>(values: &mut Array<(), Storage>) {
+            values.extend([()]);
+        }
+
+        #[derive(Default)]
+        struct Handle;
+
+        let mut values = Array::<()>::default();
+        append(&mut values);
+        assert_eq!(values.len(), 1);
+        let nulls = [(); 2].into_iter().collect::<Nulls<(), Handle>>();
+        assert_eq!(nulls.len(), 2);
+    }
+
     #[test]
     fn owned_range_converts_units_lazily() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -275,7 +338,7 @@ mod tests {
             }
         }
         impl ArrayItem for Marker {
-            type Memory<Storage: Buffer> = Nulls<Self>;
+            type Memory<Storage: Buffer> = Nulls<Self, Storage::Alloc>;
         }
 
         round_trip::<Array<Marker>, _>([Marker; 4]);
@@ -285,12 +348,12 @@ mod tests {
             core::mem::size_of::<usize>()
         );
         let mut values =
-            Nulls::<Marker>::try_with_capacity_in(usize::MAX, ()).expect("no allocation");
+            Nulls::<Marker>::try_with_capacity_in(usize::MAX, Global).expect("no allocation");
         assert!(values.is_empty());
         values.try_extend([Marker; 2]).expect("length fits");
         assert_eq!(values.owned(1), Some(Marker));
         assert_eq!(values.owned(2), None);
-        let built = Nulls::<Marker>::try_from_iter_in([Marker; 2], ()).expect("length fits");
+        let built = Nulls::<Marker>::try_from_iter_in([Marker; 2], Global).expect("length fits");
         assert_eq!(values, built);
     }
 

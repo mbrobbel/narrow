@@ -1,6 +1,6 @@
 //! Storage that export may trust to skip checks that read every item.
 
-use core::{fmt, marker::PhantomData};
+use core::{alloc::Allocator, fmt, marker::PhantomData};
 
 use narrow::buffer::{ArcBuffer, ArrayBuffer, BoxBuffer, Buffer, RcBuffer, SliceBuffer, VecBuffer};
 
@@ -22,11 +22,12 @@ use narrow::buffer::{ArcBuffer, ArrayBuffer, BoxBuffer, Buffer, RcBuffer, SliceB
 /// struct MyBuffer;
 ///
 /// impl Buffer for MyBuffer {
+///     type Alloc = std::alloc::Global;
 ///     type For<T: FixedSize> = Vec<T>;
 /// }
 ///
 /// impl ExportBuffer for MyBuffer {
-///     const TRUSTED: Option<Trusted<Self>> = VecBuffer::TRUSTED;
+///     const TRUSTED: Option<Trusted<Self>> = <VecBuffer>::TRUSTED;
 /// }
 /// ```
 pub struct Trusted<Storage: ?Sized>(
@@ -79,6 +80,7 @@ impl<Storage: ?Sized> fmt::Debug for Trusted<Storage> {
 /// struct MyBuffer;
 ///
 /// impl Buffer for MyBuffer {
+///     type Alloc = std::alloc::Global;
 ///     type For<T: FixedSize> = Vec<T>;
 /// }
 ///
@@ -96,14 +98,15 @@ pub trait ExportBuffer: Buffer {
     const TRUSTED: Option<Trusted<Self>> = None;
 }
 
-impl ExportBuffer for VecBuffer {
-    // SAFETY: A `Vec` borrows as its items, which only change through `&mut`.
+impl<A: Allocator> ExportBuffer for VecBuffer<A> {
+    // SAFETY: A `Vec` borrows as its items, which only change through `&mut`,
+    // whichever allocator provides its memory.
     const TRUSTED: Option<Trusted<Self>> = Some(unsafe { Trusted::new() });
 }
 
-impl ExportBuffer for BoxBuffer {
+impl<A: Allocator> ExportBuffer for BoxBuffer<A> {
     // SAFETY: A boxed slice borrows as its items, which only change through
-    // `&mut`.
+    // `&mut`, whichever allocator provides its memory.
     const TRUSTED: Option<Trusted<Self>> = Some(unsafe { Trusted::new() });
 }
 

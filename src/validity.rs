@@ -648,7 +648,7 @@ impl<
 mod tests {
     extern crate alloc;
 
-    use alloc::vec::Vec;
+    use alloc::{alloc::Global, vec::Vec};
     use core::{
         borrow::{Borrow, BorrowMut},
         iter, slice,
@@ -716,6 +716,7 @@ mod tests {
     struct TestBuffer;
 
     impl Buffer for TestBuffer {
+        type Alloc = TestAllocator;
         type For<T: FixedSize> = TestCollection<T>;
     }
 
@@ -1097,10 +1098,10 @@ mod tests {
 
                 check(trusted().collect());
                 check(untrusted().collect());
-                check(Validity::from_iter_in(trusted(), ()));
-                check(Validity::from_iter_in(untrusted(), ()));
-                check(Validity::try_from_iter_in(trusted(), ()).expect("allocates"));
-                check(Validity::try_from_iter_in(untrusted(), ()).expect("allocates"));
+                check(Validity::from_iter_in(trusted(), Global));
+                check(Validity::from_iter_in(untrusted(), Global));
+                check(Validity::try_from_iter_in(trusted(), Global).expect("allocates"));
+                check(Validity::try_from_iter_in(untrusted(), Global).expect("allocates"));
 
                 let extended = |f: &dyn Fn(&mut Validity<Vec<usize>>)| {
                     let mut validity = Validity::default();
