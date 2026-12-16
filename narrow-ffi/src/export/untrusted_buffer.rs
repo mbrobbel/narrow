@@ -17,7 +17,12 @@ use std::{
     vec::Vec,
 };
 
-use narrow::{buffer::Buffer, collection::Collection, fixed_size::FixedSize, length::Length};
+use narrow::{
+    buffer::Buffer,
+    collection::{Collection, IndexedOwnedRange},
+    fixed_size::FixedSize,
+    length::Length,
+};
 
 use super::ExportBuffer;
 
@@ -26,6 +31,7 @@ use super::ExportBuffer;
 struct Swapping;
 
 impl Buffer for Swapping {
+    type Alloc = ();
     type For<T: FixedSize> = Swap<T>;
 }
 
@@ -125,6 +131,12 @@ impl<T: FixedSize> Collection for Swap<T> {
         self.items.get(index).copied()
     }
 
+    type OwnedRange<'collection> = IndexedOwnedRange<'collection, Self>;
+
+    fn iter_owned_range(&self, range: core::ops::Range<usize>) -> Self::OwnedRange<'_> {
+        self.indexed_owned_range(range)
+    }
+
     type Iter<'collection>
         = Copied<slice::Iter<'collection, T>>
     where
@@ -153,7 +165,7 @@ mod tests {
     use narrow::{
         array::Array,
         bitmap::Bitmap,
-        collection::flatten::Flatten,
+        collection::{Collection, flatten::Flatten},
         layout::{
             boolean::Boolean, fixed_size_list::FixedSizeList,
             fixed_size_primitive::FixedSizePrimitive, variable_size_list::VariableSizeList,
@@ -172,6 +184,15 @@ mod tests {
         array
             .export()
             .map(|(exported, _schema)| exported.null_count)
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid range")]
+    fn owned_range_checks_reported_length() {
+        let state = Arc::default();
+        let values = Swap::shrinking(std::vec![1, 2, 3, 4], 2, 0, &state);
+        state.armed.store(true, Ordering::Relaxed);
+        let _ = values.iter_owned_range(2..4);
     }
 
     #[test]

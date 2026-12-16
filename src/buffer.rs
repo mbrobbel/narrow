@@ -25,6 +25,12 @@ use crate::{collection::Collection, fixed_size::FixedSize};
 /// assert_eq!(values, [1, 2]);
 /// ```
 pub trait Buffer: Default {
+    /// Allocator handle for layouts with no backing buffers, such as
+    /// [`Nulls`](crate::layout::null::Nulls). Use the same handle as the
+    /// offsets buffer for lists of nulls. Storage without allocator-aware
+    /// construction can use `()`.
+    type Alloc;
+
     /// The [`Collection`] with [`FixedSize`] items.
     /// Can be borrowed as a contiguous slice of `T`.
     type For<T: FixedSize>: Borrow<[T]> + Collection<Owned = T>;
@@ -124,6 +130,7 @@ pub trait BufferRef {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct ArrayBuffer<const N: usize>;
 impl<const N: usize> Buffer for ArrayBuffer<N> {
+    type Alloc = Global;
     type For<T: FixedSize> = [T; N];
 }
 
@@ -152,16 +159,14 @@ macro_rules! allocator_marker {
 
 /// Growable vector storage.
 ///
-/// This is the default storage because it supports efficient construction and
-/// extension while retaining Arrow's required contiguous representation. Its
-/// vectors allocate with `A`, the global allocator by default. Arrays with
-/// another allocator are built with the `_in` constructors of
-/// [`CollectionAllocIn`](crate::collection::CollectionAllocIn), which take an
-/// `A` and allocate every buffer of the array with it; `Default` and
-/// `collect` need the global allocator, as do owned items such as the `Vec`s
-/// read from a list array. Unit items such as `()`, which use the
-/// [`Nulls`](crate::layout::null::Nulls) layout, need the global allocator
-/// when nested in nullable or list arrays.
+/// The default backing store is `Vec<T, Global>`. To select an allocator
+/// for all buffers in an array, pass it to the `_in` constructors of
+/// [`CollectionAllocIn`](crate::collection::CollectionAllocIn). Nested layouts
+/// clone the handle for sibling buffers. Pass `&A` to share one instance.
+///
+/// For global vectors, `collect()` can reuse an owned input vector's allocation.
+/// `from_iter_in` builds a new vector with the supplied allocator. Owned rows
+/// read from a list array are still ordinary `Vec<T>` values.
 ///
 /// # Examples
 ///
@@ -171,24 +176,34 @@ macro_rules! allocator_marker {
 /// let values: <VecBuffer as Buffer>::For<u16> = vec![1, 2];
 /// assert_eq!(values.len(), 2);
 /// ```
+///
+/// ```
+/// use narrow::{array::Array, buffer::VecBuffer, collection::{Collection, CollectionAllocIn}};
+/// use std::alloc::System;
+///
+/// let values = Array::<i32, VecBuffer<&System>>::try_from_iter_in([1, 2], &System).unwrap();
+/// assert_eq!(values.owned(1), Some(2));
+/// ```
 pub struct VecBuffer<A = Global>(
     /// Selects the allocator type without holding one.
     PhantomData<fn() -> A>,
 );
 allocator_marker!(VecBuffer);
 impl<A: Allocator> Buffer for VecBuffer<A> {
+    type Alloc = A;
     type For<T: FixedSize> = Vec<T, A>;
 }
 impl<A: Allocator> EmptyBuffer for VecBuffer<A> {}
 
 /// Owned boxed-slice storage.
 ///
-/// Represents an owned, fixed-capacity buffer without retaining the spare
-/// capacity of a [`Vec`]. Its boxed slices are allocated with `A`, the global
-/// allocator by default. Boxed slices cannot grow, so the `_in` constructors
-/// of [`CollectionAllocIn`](crate::collection::CollectionAllocIn) build
-/// arrays with it only for non-nullable primitive, boolean and fixed-size list
-/// items.
+/// Boxed slices use allocator `A` (global by default) and have no spare
+/// capacity. They support allocator-aware construction of non-nullable
+/// primitive, boolean and fixed-size list arrays whose children need no growth.
+///
+/// Allocator-aware construction may allocate a second time to remove spare
+/// capacity. If exact capacity is unavailable, fallible constructors return
+/// an allocation error and infallible constructors fall back to shrinking.
 ///
 /// # Examples
 ///
@@ -204,6 +219,7 @@ pub struct BoxBuffer<A = Global>(
 );
 allocator_marker!(BoxBuffer);
 impl<A: Allocator> Buffer for BoxBuffer<A> {
+    type Alloc = A;
     type For<T: FixedSize> = Box<[T], A>;
 }
 impl<A: Allocator> EmptyBuffer for BoxBuffer<A> {}
@@ -225,6 +241,7 @@ impl<A: Allocator> EmptyBuffer for BoxBuffer<A> {}
 #[derive(Clone, Copy, Default, Debug)]
 pub struct RcBuffer;
 impl Buffer for RcBuffer {
+    type Alloc = Global;
     type For<T: FixedSize> = Rc<[T]>;
 }
 impl EmptyBuffer for RcBuffer {}
@@ -251,6 +268,7 @@ impl EmptyBuffer for RcBuffer {}
 pub struct ArcBuffer;
 #[cfg(target_has_atomic = "ptr")]
 impl Buffer for ArcBuffer {
+    type Alloc = Global;
     type For<T: FixedSize> = Arc<[T]>;
 }
 #[cfg(target_has_atomic = "ptr")]
@@ -273,6 +291,7 @@ impl EmptyBuffer for ArcBuffer {}
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SliceBuffer<'slice>(PhantomData<&'slice ()>);
 impl<'slice> Buffer for SliceBuffer<'slice> {
+    type Alloc = Global;
     type For<T: FixedSize> = &'slice [T];
 }
 impl EmptyBuffer for SliceBuffer<'_> {}

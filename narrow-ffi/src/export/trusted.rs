@@ -22,11 +22,12 @@ use narrow::buffer::{ArcBuffer, ArrayBuffer, BoxBuffer, Buffer, RcBuffer, SliceB
 /// struct MyBuffer;
 ///
 /// impl Buffer for MyBuffer {
+///     type Alloc = std::alloc::Global;
 ///     type For<T: FixedSize> = Vec<T>;
 /// }
 ///
 /// impl ExportBuffer for MyBuffer {
-///     const TRUSTED: Option<Trusted<Self>> = VecBuffer::TRUSTED;
+///     const TRUSTED: Option<Trusted<Self>> = <VecBuffer>::TRUSTED;
 /// }
 /// ```
 pub struct Trusted<Storage: ?Sized>(
@@ -79,6 +80,7 @@ impl<Storage: ?Sized> fmt::Debug for Trusted<Storage> {
 /// struct MyBuffer;
 ///
 /// impl Buffer for MyBuffer {
+///     type Alloc = std::alloc::Global;
 ///     type For<T: FixedSize> = Vec<T>;
 /// }
 ///

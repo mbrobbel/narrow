@@ -1,4 +1,4 @@
-use core::fmt::Debug;
+use core::{fmt::Debug, ops::Range};
 
 use crate::{
     bitmap::Bitmap,
@@ -143,6 +143,16 @@ impl<Nulls: Nullability, Storage: Buffer> Collection for Boolean<Nulls, Storage>
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
         self.0.view(index)
+    }
+
+    type OwnedRange<'collection>
+        = <Nulls::Collection<Bitmap<Storage>, Storage> as Collection>::OwnedRange<'collection>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.0.iter_owned_range(range)
     }
 
     type Iter<'collection>

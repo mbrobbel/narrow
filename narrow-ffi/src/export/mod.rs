@@ -201,35 +201,16 @@ pub trait Export {
     /// assert!(values.export().is_ok());
     /// ```
     ///
-    /// The exported buffers outlive the array, so arrays whose allocator
-    /// borrows cannot be exported:
+    /// The exported array can outlive the caller. An allocator borrowed from
+    /// a local variable cannot satisfy the `'static` lifetime bound.
     ///
     /// ```compile_fail,E0597
-    /// use std::{
-    ///     alloc::{AllocError, Allocator, Global, Layout},
-    ///     ptr::NonNull,
-    /// };
-    ///
+    /// use std::alloc::System;
     /// use narrow::{array::Array, buffer::VecBuffer, collection::CollectionAllocIn};
     /// use narrow_ffi::Export;
     ///
-    /// #[derive(Clone, Copy)]
-    /// struct Borrowing<'a>(&'a ());
-    ///
-    /// // SAFETY: Every operation forwards to `Global`.
-    /// unsafe impl Allocator for Borrowing<'_> {
-    ///     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-    ///         Global.allocate(layout)
-    ///     }
-    ///
-    ///     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-    ///         // SAFETY: `ptr` was allocated by `Global` with `layout`.
-    ///         unsafe { Global.deallocate(ptr, layout) };
-    ///     }
-    /// }
-    ///
-    /// let unit = ();
-    /// let values = Array::<i32, VecBuffer<Borrowing<'_>>>::from_iter_in([1], Borrowing(&unit));
+    /// let allocator = System;
+    /// let values = Array::<i32, VecBuffer<&System>>::from_iter_in([1], &allocator);
     /// let _ = values.export();
     /// ```
     fn export(self) -> Result<(ArrowArray, ArrowSchema), ExportError>;

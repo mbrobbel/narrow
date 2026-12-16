@@ -1,6 +1,6 @@
 //! Sequences of values with known length all having the same type.
 
-use core::fmt::Debug;
+use core::{fmt::Debug, ops::Range};
 
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
@@ -140,6 +140,16 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
         self.0.view(index)
     }
 
+    type OwnedRange<'collection>
+        = <T::Memory<Storage> as Collection>::OwnedRange<'collection>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.0.iter_owned_range(range)
+    }
+
     type Iter<'collection>
         = <T::Memory<Storage> as Collection>::Iter<'collection>
     where
@@ -214,9 +224,7 @@ where
 mod tests {
     extern crate alloc;
 
-    use alloc::alloc::Global;
-
-    use alloc::{vec, vec::Vec};
+    use alloc::{alloc::Global, vec, vec::Vec};
 
     use crate::{
         buffer::{ArcBuffer, BoxBuffer, RcBuffer, SliceBuffer},

@@ -11,6 +11,7 @@ use core::{
     borrow::{Borrow, BorrowMut},
     fmt::{self, Debug},
     iter,
+    ops::Range,
 };
 
 use packed::BitPackedExt;
@@ -494,20 +495,25 @@ impl<Storage: Buffer<For<u8>: CollectionRealloc>> BitmapBuilder<Storage> {
     }
 }
 
-impl<T: Borrow<bool>, Storage: Buffer<For<u8>: BorrowMut<[u8]> + CollectionRealloc>> Extend<T>
-    for Bitmap<Storage>
-{
-    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+impl<Storage: Buffer<For<u8>: BorrowMut<[u8]>>> Bitmap<Storage> {
+    /// Fills the partial byte and overwrites spare bytes after the logical end.
+    /// The caller appends any remaining bytes before committing the packed bits.
+    #[inline]
+    fn pack_remaining<I, T>(&mut self, iter: I) -> packed::BitPacked<I, T>
+    where
+        I: Iterator<Item = T>,
+        T: Borrow<bool>,
+    {
         // Fuse to prevent a resumable iterator from writing at positions
         // beyond the first `None`.
-        let mut items = iter.into_iter().fuse();
+        let mut items = iter.fuse().peekable();
 
         // Fill remaining bits in the byte at the logical end of the bitmap,
         // committing the bit count per item: a panicking iterator must not
         // leave bits in the buffer that are not accounted for by the bit
         // count, because a subsequent extension could otherwise expose them.
         let bit_index = self.bit_index(self.bits);
-        if bit_index != 0 {
+        if bit_index != 0 && items.peek().is_some() {
             let byte_index = self.byte_index(self.bits);
             if let Some(byte) = self.buffer.borrow_mut().get_mut(byte_index) {
                 (bit_index..8)
@@ -524,26 +530,36 @@ impl<T: Borrow<bool>, Storage: Buffer<For<u8>: BorrowMut<[u8]> + CollectionReall
         // Use bit packed iterator for the remainder. The bit count is
         // committed only when the extension completes; a panic leaves the
         // written bytes beyond the logical end to be overwritten later.
-        if let Some(first) = items.next() {
-            let mut consumed: usize = 0;
-            let mut packed = iter::once(first)
-                .chain(items)
-                .inspect(|_| consumed = consumed.strict_add(1))
-                .bit_packed();
-
-            // Overwrite bytes beyond the logical end before appending.
-            let byte_index = self.byte_index(self.bits);
-            self.buffer
-                .borrow_mut()
-                .get_mut(byte_index..)
-                .unwrap_or_default()
-                .iter_mut()
-                .zip(packed.by_ref())
-                .for_each(|(byte, packed_byte)| *byte = packed_byte);
-
-            self.buffer.extend(packed);
-            self.bits = self.bits.strict_add(consumed);
+        let mut packed = packed::BitPacked::new(items);
+        // An empty extension must not trigger a copy-on-write borrow.
+        if !packed.has_more() {
+            return packed;
         }
+
+        let index = self.byte_index(self.bits);
+        self.buffer
+            .borrow_mut()
+            .get_mut(index..)
+            .unwrap_or_default()
+            .iter_mut()
+            .zip(packed.by_ref())
+            .for_each(|(byte, value)| *byte = value);
+        packed
+    }
+}
+
+impl<T: Borrow<bool>, Storage: Buffer<For<u8>: BorrowMut<[u8]> + CollectionRealloc>> Extend<T>
+    for Bitmap<Storage>
+{
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        let mut packed = self.pack_remaining(iter.into_iter());
+        if packed.has_more() {
+            self.buffer.extend(packed.by_ref());
+        }
+        // Drop the source before committing: its destructor may panic.
+        let packed_bits = packed.bits();
+        drop(packed);
+        self.bits = self.bits.strict_add(packed_bits);
     }
 }
 
@@ -551,17 +567,11 @@ impl<T: Borrow<bool>, Storage: Buffer<For<u8>: CollectionAlloc>> FromIterator<T>
     for Bitmap<Storage>
 {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let mut bits: usize = 0;
-        let buffer = iter
-            .into_iter()
-            .inspect(|_| {
-                bits = bits.strict_add(1);
-            })
-            .bit_packed()
-            .collect();
+        let mut packed = iter.into_iter().bit_packed();
+        let buffer = packed.by_ref().collect();
         Self {
             buffer,
-            bits,
+            bits: packed.bits(),
             offset: 0,
         }
     }
@@ -580,6 +590,16 @@ impl<Storage: Buffer> Collection for Bitmap<Storage> {
             .then(|| self.buffer.borrow().view(self.byte_index(index)))
             .flatten()
             .map(|byte| byte & (1 << self.bit_index(index)) != 0)
+    }
+
+    type OwnedRange<'collection>
+        = BitmapIter<&'collection [u8]>
+    where
+        Self: 'collection;
+
+    #[inline]
+    fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
+        self.iter_range(range)
     }
 
     type Iter<'collection>
@@ -610,16 +630,11 @@ impl<Storage: Buffer<For<u8>: CollectionAllocIn>> CollectionAllocIn for Bitmap<S
     }
 
     fn from_iter_in<I: IntoIterator<Item = Self::Owned>>(iter: I, alloc: Self::Alloc) -> Self {
-        let mut bits: usize = 0;
-        let buffer = Storage::For::<u8>::from_iter_in(
-            iter.into_iter()
-                .inspect(|_| bits = bits.strict_add(1))
-                .bit_packed(),
-            alloc,
-        );
+        let mut packed = iter.into_iter().bit_packed();
+        let buffer = Storage::For::<u8>::from_iter_in(packed.by_ref(), alloc);
         Self {
             buffer,
-            bits,
+            bits: packed.bits(),
             offset: 0,
         }
     }
@@ -638,16 +653,11 @@ impl<Storage: Buffer<For<u8>: CollectionAllocIn>> CollectionAllocIn for Bitmap<S
         iter: I,
         alloc: Self::Alloc,
     ) -> Result<Self, TryReserveError> {
-        let mut bits: usize = 0;
-        let buffer = Storage::For::<u8>::try_from_iter_in(
-            iter.into_iter()
-                .inspect(|_| bits = bits.strict_add(1))
-                .bit_packed(),
-            alloc,
-        )?;
+        let mut packed = iter.into_iter().bit_packed();
+        let buffer = Storage::For::<u8>::try_from_iter_in(packed.by_ref(), alloc)?;
         Ok(Self {
             buffer,
-            bits,
+            bits: packed.bits(),
             offset: 0,
         })
     }
@@ -702,48 +712,26 @@ impl<Storage: Buffer<For<u8>: BorrowMut<[u8]> + CollectionRealloc>> CollectionRe
         Ok(())
     }
 
+    #[inline]
     fn try_extend<I: IntoIterator<Item = Self::Owned>>(
         &mut self,
         iter: I,
     ) -> Result<(), TryReserveError> {
         let original_bits = self.bits;
-        let mut items = iter.into_iter().fuse();
-
-        let bit_index = self.bit_index(self.bits);
-        if bit_index != 0 {
-            let byte_index = self.byte_index(self.bits);
-            if let Some(byte) = self.buffer.borrow_mut().get_mut(byte_index) {
-                (bit_index..8)
-                    .zip(items.by_ref())
-                    .for_each(|(index, next)| {
-                        *byte = (*byte & !(1 << index)) | (u8::from(next) << index);
-                        self.bits = self.bits.strict_add(1);
-                    });
-            }
+        let mut packed = self.pack_remaining(iter.into_iter());
+        let extended = if packed.has_more() {
+            self.buffer.try_extend(packed.by_ref())
+        } else {
+            Ok(())
+        };
+        // Drop the source before committing: its destructor may panic.
+        let packed_bits = packed.bits();
+        drop(packed);
+        if let Err(error) = extended {
+            self.bits = original_bits;
+            return Err(error);
         }
-
-        if let Some(first) = items.next() {
-            let mut consumed: usize = 0;
-            let mut packed = iter::once(first)
-                .chain(items)
-                .inspect(|_| consumed = consumed.strict_add(1))
-                .bit_packed();
-
-            let byte_index = self.byte_index(self.bits);
-            self.buffer
-                .borrow_mut()
-                .get_mut(byte_index..)
-                .unwrap_or_default()
-                .iter_mut()
-                .zip(packed.by_ref())
-                .for_each(|(byte, packed_byte)| *byte = packed_byte);
-
-            if let Err(error) = self.buffer.try_extend(packed) {
-                self.bits = original_bits;
-                return Err(error);
-            }
-            self.bits = self.bits.strict_add(consumed);
-        }
+        self.bits = self.bits.strict_add(packed_bits);
         Ok(())
     }
 
@@ -913,6 +901,56 @@ mod tests {
     }
 
     #[test]
+    fn extend_panic_on_source_drop_discards_packed_bits() {
+        extern crate std;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        /// Yields eight `true` items and panics when dropped.
+        struct PanicOnDrop(usize);
+        impl Iterator for PanicOnDrop {
+            type Item = bool;
+            fn next(&mut self) -> Option<bool> {
+                (self.0 < 8).then(|| {
+                    self.0 += 1;
+                    true
+                })
+            }
+        }
+
+        // A fused source stays alive until the packed iterator is dropped.
+        impl core::iter::FusedIterator for PanicOnDrop {}
+
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("boom");
+            }
+        }
+
+        let mut bitmap = Bitmap::<VecBuffer>::default();
+        assert!(catch_unwind(AssertUnwindSafe(|| bitmap.extend(PanicOnDrop(0)))).is_err());
+        assert_eq!(bitmap.len(), 0);
+        assert_eq!(bitmap.buffer, [u8::MAX]);
+        bitmap.extend([false, true]);
+        assert_eq!(bitmap.buffer, [0b10]);
+
+        let mut try_extended = Bitmap::<VecBuffer>::default();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                try_extended
+                    .try_extend(PanicOnDrop(0))
+                    .expect("allocation succeeds");
+            }))
+            .is_err()
+        );
+        assert_eq!(try_extended.len(), 0);
+        assert_eq!(try_extended.buffer, [u8::MAX]);
+        try_extended
+            .try_extend([false, true])
+            .expect("allocation succeeds");
+        assert_eq!(try_extended.buffer, [0b10]);
+    }
+
+    #[test]
     fn extend_panic_discards_uncommitted_packed_bits() {
         extern crate std;
         use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -979,6 +1017,102 @@ mod tests {
         assert_eq!(bitmap.view(4), Some(false));
         assert_eq!(bitmap.view(5), Some(true));
         assert_eq!(bitmap.buffer.as_slice(), &[0b1110_1111]);
+    }
+
+    /// Packs `bits` one at a time, LSB first, with zeroed padding bits.
+    fn packed_reference(bits: &[bool]) -> Vec<u8> {
+        let mut bytes = alloc::vec![0_u8; bytes_for_bits(bits.len())];
+        bits.iter()
+            .enumerate()
+            .filter(|&(_, &bit)| bit)
+            .for_each(|(index, _)| bytes[index / 8] |= 1 << (index % 8));
+        bytes
+    }
+
+    /// Bit patterns with lengths around byte boundaries.
+    fn patterns() -> impl Iterator<Item = Vec<bool>> {
+        (0..=41).flat_map(|len| {
+            [
+                (0..len).map(|index| index % 3 != 1).collect(),
+                alloc::vec![true; len],
+                alloc::vec![false; len],
+            ]
+        })
+    }
+
+    #[test]
+    fn constructors_match_reference() {
+        for bits in patterns() {
+            let expected = (packed_reference(&bits), bits.len(), 0);
+            // A filtered source has no exact size hint.
+            let filtered = || bits.iter().copied().filter(|_| true);
+            assert_eq!(Bitmap::<VecBuffer>::from_iter(&bits).into_parts(), expected);
+            assert_eq!(
+                Bitmap::<VecBuffer>::from_iter(filtered()).into_parts(),
+                expected
+            );
+            assert_eq!(
+                Bitmap::<VecBuffer>::from_iter_in(filtered(), Global).into_parts(),
+                expected
+            );
+            assert_eq!(
+                Bitmap::<VecBuffer>::try_from_iter_in(filtered(), Global)
+                    .expect("allocation succeeds")
+                    .into_parts(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn extensions_match_reference() {
+        for bits in patterns() {
+            for split in 0..=bits.len() {
+                let (head, tail) = bits.split_at(split);
+                let expected = (packed_reference(&bits), bits.len(), 0);
+
+                let mut extended = Bitmap::<VecBuffer>::from_iter(head);
+                extended.extend(tail.iter().copied().filter(|_| true));
+                assert_eq!(extended.into_parts(), expected);
+
+                let mut try_extended = Bitmap::<VecBuffer>::from_iter(head);
+                try_extended
+                    .try_extend(tail.iter().copied().filter(|_| true))
+                    .expect("allocation succeeds");
+                assert_eq!(try_extended.into_parts(), expected);
+
+                // Overwrite set bytes beyond the logical end.
+                let mut overwritten = Bitmap::<VecBuffer>::from_iter(head.iter().copied().chain(
+                    iter::repeat_n(true, tail.len().next_multiple_of(8).saturating_add(8)),
+                ));
+                overwritten.truncate(split);
+                overwritten.extend(tail);
+                let (buffer, len, offset) = overwritten.into_parts();
+                assert_eq!((len, offset), (bits.len(), 0));
+                assert_eq!(
+                    Bitmap::<VecBuffer>::try_from_parts(buffer, len, 0)
+                        .expect("valid parts")
+                        .iter_views()
+                        .collect::<Vec<_>>(),
+                    bits
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn owned_range_uses_logical_bit_indices() {
+        extern crate std;
+        use std::panic::catch_unwind;
+
+        let bitmap = Bitmap::<SliceBuffer>::from_parts(&[0b1000_0000, 0b0000_0010], 6, 5);
+        let mut bits: BitmapIter<&[u8]> = bitmap.iter_owned_range(1..5);
+        assert_eq!(bits.next_back(), Some(true));
+        assert_eq!(bits.collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(bitmap.iter_owned_range(6..6).next(), None);
+        for range in [Range { start: 2, end: 1 }, 0..7, 7..7] {
+            assert!(catch_unwind(|| bitmap.iter_owned_range(range)).is_err());
+        }
     }
 
     #[test]
