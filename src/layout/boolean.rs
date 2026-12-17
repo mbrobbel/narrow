@@ -90,6 +90,11 @@ where
     }
 }
 
+impl<Nulls: Nullability, Storage: Buffer> Copy for Boolean<Nulls, Storage> where
+    Nulls::Collection<Bitmap<Storage>, Storage>: Copy
+{
+}
+
 impl<Nulls: Nullability, Storage: Buffer> Clone for Boolean<Nulls, Storage>
 where
     Nulls::Collection<Bitmap<Storage>, Storage>: Clone,

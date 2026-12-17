@@ -411,6 +411,11 @@ impl<T: Collection, OffsetItem: Offset, Storage: Buffer, U> ChildRef
     }
 }
 
+impl<T: Collection + Copy, OffsetItem: Offset, Storage: Buffer<For<OffsetItem>: Copy>, U> Copy
+    for Offsets<T, OffsetItem, Storage, U>
+{
+}
+
 impl<T: Collection + Clone, OffsetItem: Offset, Storage: Buffer<For<OffsetItem>: Clone>, U> Clone
     for Offsets<T, OffsetItem, Storage, U>
 {

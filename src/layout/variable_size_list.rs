@@ -102,6 +102,13 @@ where
     }
 }
 
+impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Copy
+    for VariableSizeList<T, Nulls, OffsetItem, Storage>
+where
+    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: Copy,
+{
+}
+
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Clone
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
