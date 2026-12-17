@@ -9,11 +9,99 @@ use crate::{
     length::Length,
 };
 
-/// An array of items `T`, stored using their [`ArrayItem`] memory.
+/// Selects the backing memory for an [`Array`] of `T`.
+///
+/// Each [`Buffer`] uses the Arrow layout selected by [`ArrayItem`]. Other
+/// storage can hold data that the host cannot read directly.
+///
+/// In generic code that needs `T::Memory<S>`, use `S: Buffer` alone.
+/// Adding a redundant `S: ArrayStorage<T>` bound can prevent Rust from
+/// inferring that `S::Memory` is `T::Memory<S>`. If a supertrait requires
+/// both bounds, state the equality explicitly with
+/// `S: Buffer + ArrayStorage<T, Memory = T::Memory<S>>`.
+///
+/// The backing memory must carry any ownership and borrowing constraints.
+/// [`Array::into_buffer`] removes the storage marker, and [`Array::from_buffer`]
+/// accepts any value of the selected memory type. Use distinct memory types
+/// for incompatible item types or access modes. A borrowed representation
+/// should carry the lifetime of the allocation it describes.
+///
+/// # Examples
+///
+/// A device allocation can expose its length without providing host slices.
+///
+/// ```
+/// use narrow::{array::{Array, ArrayStorage}, length::Length};
+///
+/// struct Device;
+/// struct I32Allocation {
+///     handle: u64,
+///     rows: usize,
+/// }
+///
+/// impl Length for I32Allocation {
+///     fn len(&self) -> usize {
+///         self.rows
+///     }
+/// }
+///
+/// impl ArrayStorage<i32> for Device {
+///     type Memory = I32Allocation;
+/// }
+///
+/// let allocation = I32Allocation { handle: 7, rows: 4 };
+/// let array = Array::<i32, Device>::from_buffer(allocation);
+/// assert_eq!(array.len(), 4);
+/// assert_eq!(array.as_buffer().handle, 7);
+/// assert_eq!(array.into_buffer().rows, 4);
+/// ```
+///
+/// Row access requires a [`Buffer`], even when the backing memory is
+/// an Arrow layout that implements [`Collection`].
+///
+/// ```compile_fail,E0277
+/// use narrow::{array::{Array, ArrayStorage}, collection::Collection};
+/// use narrow::layout::fixed_size_primitive::FixedSizePrimitive;
+///
+/// struct External;
+/// impl ArrayStorage<i32> for External {
+///     type Memory = FixedSizePrimitive<i32>;
+/// }
+///
+/// let layout = FixedSizePrimitive::from_buffer(vec![1, 2]);
+/// let array = Array::<i32, External>::from_buffer(layout);
+/// let _ = Collection::view(&array, 0);
+/// ```
+///
+/// [`BufferRef`] has the same requirement.
+///
+/// ```compile_fail,E0277
+/// use narrow::{array::{Array, ArrayStorage}, buffer::BufferRef};
+/// use narrow::layout::fixed_size_primitive::FixedSizePrimitive;
+///
+/// struct External;
+/// impl ArrayStorage<i32> for External {
+///     type Memory = FixedSizePrimitive<i32>;
+/// }
+///
+/// let layout = FixedSizePrimitive::from_buffer(vec![1, 2]);
+/// let array = Array::<i32, External>::from_buffer(layout);
+/// let _ = BufferRef::buffer_ref(&array);
+/// ```
+pub trait ArrayStorage<T: ArrayItem> {
+    /// The physical representation, with a length measured in rows.
+    type Memory: Length;
+}
+
+impl<T: ArrayItem, Storage: Buffer> ArrayStorage<T> for Storage {
+    type Memory = T::Memory<Storage>;
+}
+
+/// An array of items `T` backed by the memory selected by [`ArrayStorage`].
 ///
 /// `Array` is the logical facade over Arrow's physical layouts. Users name the
-/// item type, and [`ArrayItem`] recursively selects the buffers encoded by that
-/// type:
+/// item type and storage. For [`Buffer`] storage, [`ArrayItem`] recursively
+/// selects the physical layout.
 ///
 /// ```text
 /// Array<Option<Vec<i32>>>
@@ -21,7 +109,13 @@ use crate::{
 ///     -> validity + offsets + contiguous i32 values
 /// ```
 ///
-/// The wrapper delegates collection behavior to that selected memory layout.
+/// Every array has a [`Length`]. With [`Buffer`] storage it also implements
+/// [`Collection`] by delegating to the selected layout.
+///
+/// [`Array::as_buffer`] and [`Array::as_buffer_mut`] can shadow extension
+/// methods with the same names. Call the trait methods explicitly as
+/// `MyTrait::as_buffer(&array)` or `MyTrait::as_buffer_mut(&mut array)`.
+///
 /// An array implements [`Copy`] whenever its physical layout does. Copying
 /// borrowed storage copies the slice references and metadata. Copying inline
 /// storage also copies the values.
@@ -56,10 +150,15 @@ use crate::{
 /// fn assert_copy<T: Copy>() {}
 /// assert_copy::<Array<i32>>();
 /// ```
-pub struct Array<T: ArrayItem, Storage: Buffer = VecBuffer>(T::Memory<Storage>);
+pub struct Array<T: ArrayItem, Storage: ArrayStorage<T> = VecBuffer>(Storage::Memory);
 
-impl<T: ArrayItem, Storage: Buffer> Array<T, Storage> {
+impl<T: ArrayItem, Storage: ArrayStorage<T>> Array<T, Storage> {
     /// Constructs an [`Array`] from its backing memory layout.
+    ///
+    /// Different storage types can share the same memory representation.
+    /// If Rust cannot infer the storage in `Array::<i32, _>::from_buffer(memory)`,
+    /// use `Array::<i32>` for the default storage or specify the intended type,
+    /// such as `Array::<i32, SliceBuffer<'_>>`.
     ///
     /// # Examples
     ///
@@ -71,13 +170,14 @@ impl<T: ArrayItem, Storage: Buffer> Array<T, Storage> {
     /// assert_eq!(restored.len(), 2);
     /// ```
     #[must_use]
-    pub fn from_buffer(memory: T::Memory<Storage>) -> Self {
+    pub fn from_buffer(memory: Storage::Memory) -> Self {
         Self(memory)
     }
 
     /// Returns the backing memory layout of this [`Array`].
     ///
-    /// This is the inverse of [`Array::from_buffer`].
+    /// This is the inverse of [`Array::from_buffer`]. Specify the storage on
+    /// the array if the return type alone leaves it ambiguous.
     ///
     /// # Examples
     ///
@@ -87,9 +187,52 @@ impl<T: ArrayItem, Storage: Buffer> Array<T, Storage> {
     /// let memory = [1, 2].into_iter().collect::<Array<i32>>().into_buffer();
     /// assert_eq!(memory.len(), 2);
     /// ```
+    ///
+    /// Extracting a borrowed buffer preserves its lifetime.
+    ///
+    /// ```compile_fail,E0515
+    /// use narrow::array::{Array, ArrayStorage};
+    ///
+    /// struct External<'a>(core::marker::PhantomData<&'a mut [i32]>);
+    /// impl<'a> ArrayStorage<i32> for External<'a> {
+    ///     type Memory = &'a mut [i32];
+    /// }
+    ///
+    /// fn escape() -> &'static mut [i32] {
+    ///     let mut values = [1, 2];
+    ///     Array::<i32, External<'_>>::from_buffer(&mut values).into_buffer()
+    /// }
+    /// ```
     #[must_use]
-    pub fn into_buffer(self) -> T::Memory<Storage> {
+    pub fn into_buffer(self) -> Storage::Memory {
         self.0
+    }
+
+    /// Borrows the backing memory selected by [`ArrayStorage`].
+    ///
+    /// For [`Buffer`] storage, this returns the same reference as
+    /// [`BufferRef::buffer_ref`].
+    #[must_use]
+    pub fn as_buffer(&self) -> &Storage::Memory {
+        &self.0
+    }
+
+    /// Mutably borrows the backing memory selected by [`ArrayStorage`].
+    ///
+    /// The memory type determines which mutations are available.
+    /// The exclusive borrow cannot overlap a shared one.
+    ///
+    /// ```compile_fail,E0502
+    /// use narrow::array::{Array, ArrayStorage};
+    ///
+    /// fn clear<'a, S: ArrayStorage<i32, Memory = &'a mut [i32]>>(mut array: Array<i32, S>) {
+    ///     let shared = array.as_buffer();
+    ///     array.as_buffer_mut().fill(0);
+    ///     assert!(shared.iter().all(|&x| x == 0));
+    /// }
+    /// ```
+    pub fn as_buffer_mut(&mut self) -> &mut Storage::Memory {
+        &mut self.0
     }
 }
 
@@ -97,24 +240,24 @@ impl<T: ArrayItem, Storage: Buffer> BufferRef for Array<T, Storage> {
     type Buffer = T::Memory<Storage>;
 
     fn buffer_ref(&self) -> &Self::Buffer {
-        &self.0
+        self.as_buffer()
     }
 }
 
-impl<T: ArrayItem, Storage: Buffer> Copy for Array<T, Storage> where T::Memory<Storage>: Copy {}
+impl<T: ArrayItem, Storage: ArrayStorage<T>> Copy for Array<T, Storage> where Storage::Memory: Copy {}
 
-impl<T: ArrayItem, Storage: Buffer> Clone for Array<T, Storage>
+impl<T: ArrayItem, Storage: ArrayStorage<T>> Clone for Array<T, Storage>
 where
-    T::Memory<Storage>: Clone,
+    Storage::Memory: Clone,
 {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<T: ArrayItem, Storage: Buffer> Debug for Array<T, Storage>
+impl<T: ArrayItem, Storage: ArrayStorage<T>> Debug for Array<T, Storage>
 where
-    T::Memory<Storage>: Debug,
+    Storage::Memory: Debug,
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("Array").field(&self.0).finish()
@@ -139,7 +282,7 @@ where
     }
 }
 
-impl<T: ArrayItem, Storage: Buffer> Length for Array<T, Storage> {
+impl<T: ArrayItem, Storage: ArrayStorage<T>> Length for Array<T, Storage> {
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -309,10 +452,53 @@ mod tests {
     #[test]
     fn from_buffer() {
         let array = [1, 2, 3, 4].into_iter().collect::<Array<i32>>();
-        let restored = Array::<i32>::from_buffer(array.into_buffer());
+        assert!(core::ptr::eq(array.as_buffer(), array.buffer_ref()));
+        let memory: FixedSizePrimitive<i32> = array.into_buffer();
+        let restored: Array<i32> = Array::from_buffer(memory);
         assert_eq!(restored.len(), 4);
         assert_eq!(restored.owned(0), Some(1));
         assert_eq!(restored.owned(3), Some(4));
+    }
+
+    #[test]
+    fn storage_follows_backing_memory() {
+        struct External;
+
+        #[derive(Clone, Copy, Debug)]
+        struct Descriptor(usize);
+
+        impl Length for Descriptor {
+            fn len(&self) -> usize {
+                self.0
+            }
+        }
+
+        impl ArrayStorage<Vec<i32>> for External {
+            type Memory = Descriptor;
+        }
+
+        let mut array = Array::<Vec<i32>, External>::from_buffer(Descriptor(4));
+        let copy = array;
+        *array.as_buffer_mut() = Descriptor(2);
+        assert_eq!(array.len(), 2);
+        assert_eq!(copy.as_buffer().len(), 4);
+        assert_eq!(copy.into_buffer().len(), 4);
+    }
+
+    #[test]
+    fn borrowed_mutable_storage() {
+        struct External<'a>(core::marker::PhantomData<&'a mut [i32]>);
+
+        impl<'a> ArrayStorage<i32> for External<'a> {
+            type Memory = &'a mut [i32];
+        }
+
+        let mut values = [1, 2];
+        let mut array = Array::<i32, External<'_>>::from_buffer(&mut values);
+        array.as_buffer_mut()[0] = 3;
+        assert_eq!(array.as_buffer()[0], 3);
+        array.into_buffer()[1] = 4;
+        assert_eq!(values, [3, 4]);
     }
 
     #[test]

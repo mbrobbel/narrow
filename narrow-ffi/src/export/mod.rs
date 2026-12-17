@@ -173,6 +173,22 @@ impl fmt::Display for BufferKind {
 /// let values = [1, 2].into_iter().collect::<Array<i32, RcBuffer>>();
 /// let _ = values.export();
 /// ```
+///
+/// An [`ArrayStorage`](narrow::array::ArrayStorage) implementation alone
+/// cannot opt into export, even if its memory is an exportable layout.
+///
+/// ```compile_fail,E0599
+/// use narrow::{array::{Array, ArrayStorage}, layout::fixed_size_primitive::FixedSizePrimitive};
+/// use narrow_ffi::Export;
+///
+/// struct External;
+/// impl ArrayStorage<i32> for External {
+///     type Memory = FixedSizePrimitive<i32>;
+/// }
+///
+/// let layout = FixedSizePrimitive::from_buffer(vec![1, 2]);
+/// let _ = Array::<i32, External>::from_buffer(layout).export();
+/// ```
 pub trait Export {
     /// Consumes `self` and returns an [`ArrowArray`] and [`ArrowSchema`].
     ///
