@@ -402,6 +402,8 @@ impl<Storage: Buffer> Bitmap<Storage> {
     }
 }
 
+impl<Storage: Buffer<For<u8>: Copy>> Copy for Bitmap<Storage> {}
+
 impl<Storage: Buffer<For<u8>: Clone>> Clone for Bitmap<Storage> {
     fn clone(&self) -> Self {
         Self {

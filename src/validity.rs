@@ -228,6 +228,9 @@ where
     }
 }
 
+impl<T: Collection + Copy, Storage: Buffer> Copy for Validity<T, Storage> where Bitmap<Storage>: Copy
+{}
+
 impl<T: Collection + Clone, Storage: Buffer> Clone for Validity<T, Storage>
 where
     Bitmap<Storage>: Clone,

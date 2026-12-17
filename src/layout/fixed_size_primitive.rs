@@ -92,6 +92,13 @@ where
     }
 }
 
+impl<T: FixedSize, Nulls: Nullability, Storage: Buffer> Copy
+    for FixedSizePrimitive<T, Nulls, Storage>
+where
+    Nulls::Collection<Storage::For<T>, Storage>: Copy,
+{
+}
+
 impl<T: FixedSize, Nulls: Nullability, Storage: Buffer> Clone
     for FixedSizePrimitive<T, Nulls, Storage>
 where

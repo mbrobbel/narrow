@@ -22,6 +22,9 @@ use crate::{
 /// ```
 ///
 /// The wrapper delegates collection behavior to that selected memory layout.
+/// An array implements [`Copy`] whenever its physical layout does. Copying
+/// borrowed storage copies the slice references and metadata. Copying inline
+/// storage also copies the values.
 ///
 /// # Examples
 ///
@@ -31,6 +34,27 @@ use crate::{
 /// let values = [Some(1), None].into_iter().collect::<Array<Option<i32>>>();
 /// assert_eq!(values.owned(0), Some(Some(1)));
 /// assert_eq!(values.owned(1), Some(None));
+/// ```
+///
+/// A borrowed list can be copied even though its owned rows are vectors.
+///
+/// ```
+/// use narrow::{array::Array, buffer::SliceBuffer};
+///
+/// type Lists<'a> = Array<Option<Vec<Option<i32>>>, SliceBuffer<'a>>;
+///
+/// fn duplicate<'a>(lists: Lists<'a>) -> (Lists<'a>, Lists<'a>) {
+///     (lists, lists)
+/// }
+/// ```
+///
+/// An array that owns a vector of values requires an explicit clone.
+///
+/// ```compile_fail,E0277
+/// use narrow::array::Array;
+///
+/// fn assert_copy<T: Copy>() {}
+/// assert_copy::<Array<i32>>();
 /// ```
 pub struct Array<T: ArrayItem, Storage: Buffer = VecBuffer>(T::Memory<Storage>);
 
@@ -76,6 +100,8 @@ impl<T: ArrayItem, Storage: Buffer> BufferRef for Array<T, Storage> {
         &self.0
     }
 }
+
+impl<T: ArrayItem, Storage: Buffer> Copy for Array<T, Storage> where T::Memory<Storage>: Copy {}
 
 impl<T: ArrayItem, Storage: Buffer> Clone for Array<T, Storage>
 where
@@ -227,12 +253,39 @@ mod tests {
     use alloc::{alloc::Global, vec, vec::Vec};
 
     use crate::{
-        buffer::{ArcBuffer, BoxBuffer, RcBuffer, SliceBuffer},
+        buffer::{ArcBuffer, ArrayBuffer, BoxBuffer, RcBuffer, SliceBuffer},
         collection::tests::round_trip,
         fixed_size::FixedSizeArray,
+        layout::fixed_size_primitive::FixedSizePrimitive,
+        validity::Validity,
     };
 
     use super::*;
+
+    #[test]
+    fn copy_follows_physical_storage() {
+        #[derive(Default)]
+        struct Inline;
+        impl Buffer for Inline {
+            type Alloc = ();
+            type For<T: crate::fixed_size::FixedSize> = [T; 2];
+        }
+
+        fn assert_copy<T: Copy>() {}
+
+        let values = [1, 2];
+        let data = Validity::from_collection(values.as_slice());
+        let array = Array::<Option<i32>, SliceBuffer<'_>>::from_buffer(
+            FixedSizePrimitive::from_buffer(data),
+        );
+        let copied = array;
+        assert_eq!(array.view(0), Some(Some(1)));
+        assert_eq!(copied.view(1), Some(Some(2)));
+
+        assert_copy::<Array<Option<[Option<bool>; 2]>, ArrayBuffer<8>>>();
+        assert_copy::<Array<Option<Vec<Option<bool>>>, Inline>>();
+        assert_copy::<Array<()>>();
+    }
 
     #[test]
     fn clone() {

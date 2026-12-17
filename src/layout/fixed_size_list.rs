@@ -101,6 +101,13 @@ where
     }
 }
 
+impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Copy
+    for FixedSizeList<T, N, Nulls, Storage>
+where
+    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: Copy,
+{
+}
+
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Clone
     for FixedSizeList<T, N, Nulls, Storage>
 where
