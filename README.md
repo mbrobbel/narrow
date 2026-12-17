@@ -7,6 +7,8 @@ An experimental (work-in-progress) statically typed implementation of [Apache Ar
 
 This crate provides methods to automatically generate types to support reading and writing instances of abstract data types in Arrow's in-memory data structures.
 
+The experimental [narrow-cuda](https://github.com/mbrobbel/narrow/tree/main/narrow-cuda) crate supports reading primitive arrays in cuda-oxide kernels.
+
 # License
 
 Licensed under either of [Apache License, Version 2.0](https://github.com/mbrobbel/narrow/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/mbrobbel/narrow/blob/main/LICENSE-MIT) at your option.

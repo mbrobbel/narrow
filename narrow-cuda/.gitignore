@@ -1,0 +1,9 @@
+/target/
+*.bc
+*.ptx
+*.ptx.identity
+*.ll
+*.ltoir
+*.cubin
+*.cubin.identity
+.*.oxide-pipeline.lock
