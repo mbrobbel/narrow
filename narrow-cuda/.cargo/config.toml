@@ -1,3 +1,0 @@
-# Allow the pinned CUDA crates to use compiler features during plain Cargo builds.
-[env]
-RUSTC_BOOTSTRAP = "cuda_device,cuda_macros,cuda_host"
