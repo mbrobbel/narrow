@@ -21,11 +21,47 @@ module
 let buffer = input.into_buffer().into_device_buffer();
 ```
 
+For an untyped allocation, specify the scalar at allocation time
+(`DeviceBuffer::<i32>::zeroed(&stream, rows)?`) or when wrapping it
+(`Array::<i32, Cuda>::from_buffer(...)`). Rust can infer the item from a
+typed buffer, but a later kernel argument alone may leave it ambiguous.
+
 Allocate the buffers in the same context as the module and stream.
 With the `async` feature on `cuda-host`, the generated launcher returns a
 device operation. cuda-rust tracks the module and buffer accesses through
 completion. Here `sync_on` submits the operation and waits. Use `then` to
 chain operations on one stream before waiting.
+
+## Nullable columns
+
+`Array<Option<i32>, Cuda>` keeps the values in a `DeviceBuffer<i32>`.
+Initialize every element, including null rows, since `view` reads the value
+before applying the validity bitmap. The bitmap packs eight rows per byte.
+Three rows starting at bit 7 use the last bit of the first byte and the
+first two bits of the next.
+
+```rust
+let column = Values::try_from_parts(values, bits, 7)?;
+let input = Array::<Option<i32>, Cuda>::from_buffer(column);
+
+let column = input.as_buffer();
+let (bits, offset) = column.validity().expect("explicit bitmap");
+module
+    .masked_async(&masked, column.as_device_buffer(), bits, offset, &mut output)?
+    .sync_on(&stream)?;
+
+let (values, validity) = input.into_buffer().into_parts();
+```
+
+Construction checks that both buffers belong to the same CUDA context
+and that the bitmap covers every row. It reads only buffer metadata.
+The launcher tracks each buffer separately. If construction fails,
+`error.kind()` gives the reason and `error.into_parts()` returns both
+buffers and the original offset for a retry.
+
+For an all-valid column, `Values::from_values(values)` omits the bitmap.
+`validity()` then returns `None` and the application can pass just the
+values to a kernel such as `double`.
 
 ## In the kernel
 
@@ -46,15 +82,15 @@ pub fn double(values: &[i32], mut out: DisjointSlice<i32>) {
 ```
 
 The [integration tests](tests/gpu.rs) show the imports and launch setup.
-A second kernel combines the first kernel's output with a separate validity
-bitmap and bit offset to read nullable rows. Its launch contract checks
-the bitmap's capacity before submitting work.
+The `masked` kernel combines the values, bitmap and bit offset to read
+nullable rows. Its launch contract checks the bitmap's capacity before
+submitting work.
 
 ## Supported types
 
-`Cuda` stores non-nullable numeric primitives. The host can wrap `i128` and
-`u128` buffers, but the pinned compiler cannot yet generate device code for
-the `Option<T>` returned by `view` on those two types.
+`Cuda` stores numeric primitives and their nullable variants. The host can
+wrap `i128` and `u128` buffers, but the pinned compiler cannot yet generate
+device code for the `Option<T>` returned by `view` on those two types.
 
 ## Build and test
 
