@@ -36,6 +36,20 @@ pub trait Nullability: sealed::Sealed {
     /// Type constructor for nullable and non-nullable items.
     type Item<T>;
 
+    /// Storage for a validity bitmap of type `B`.
+    ///
+    /// Required columns need no bitmap. Nullable columns can omit it when
+    /// every row is valid.
+    ///
+    /// ```
+    /// use narrow::nullability::{NonNullable, Nullability, Nullable};
+    ///
+    /// let _: <NonNullable as Nullability>::Validity<&[u8]> = ();
+    /// let _: <Nullable as Nullability>::Validity<&[u8]> = None;
+    /// let _: <Nullable as Nullability>::Validity<&[u8]> = Some(&[0b101]);
+    /// ```
+    type Validity<B>;
+
     /// Constructor for nullable and non-nullable collections.
     ///
     /// Generic over a collection `T` and a [`Buffer`].
@@ -120,6 +134,8 @@ impl Nullability for NonNullable {
     /// Non-nullable items are just `T`.
     type Item<T> = T;
 
+    type Validity<B> = ();
+
     /// Non-nullable collections are just `T`.
     type Collection<T: Collection, Storage: Buffer> = T;
 
@@ -156,6 +172,8 @@ impl Nullability for Nullable {
 
     /// Nullable items are wrapped in an [`Option`].
     type Item<T> = Option<T>;
+
+    type Validity<B> = Option<B>;
 
     /// Nullable collections are wrapped with optional validity bitmap
     /// storage.

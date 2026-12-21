@@ -107,6 +107,41 @@ pub trait ArrayItem: Sized {
     type Memory<Storage: Buffer>: MemoryLayout<Owned = Self>;
 }
 
+/// The base type and nullability of an item that uses a [`Layout`].
+///
+/// Storage backends can inspect these types without choosing a [`Buffer`].
+/// Both `T` and `Option<T>` use the same base type. Only the outermost
+/// `Option` determines the nullability of this column. The unit type `()`
+/// implements [`ArrayItem`] directly and has no base layout.
+///
+/// # Examples
+///
+/// ```
+/// use narrow::{layout::LayoutItem, nullability::{NonNullable, Nullable}};
+///
+/// fn required<I: LayoutItem<Base = i32, Nulls = NonNullable>>() {}
+/// fn optional<I: LayoutItem<Base = i32, Nulls = Nullable>>() {}
+/// required::<i32>();
+/// optional::<Option<i32>>();
+/// ```
+pub trait LayoutItem: ArrayItem {
+    /// The type whose layout holds the values.
+    type Base: Layout;
+
+    /// Whether this column can contain nulls.
+    type Nulls: Nullability<Item<Self::Base> = Self>;
+}
+
+impl<T: Layout> LayoutItem for T {
+    type Base = T;
+    type Nulls = NonNullable;
+}
+
+impl<T: NullableLayout> LayoutItem for Option<T> {
+    type Base = T;
+    type Nulls = Nullable;
+}
+
 impl<T: Layout> ArrayItem for T {
     type Memory<Storage: Buffer> = T::Memory<NonNullable, Storage>;
 }
