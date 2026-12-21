@@ -17,7 +17,7 @@ use core::{
 use packed::BitPackedExt;
 
 use crate::{
-    buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
+    buffer::{Buffer, BufferRef, BufferStorage, EmptyBuffer, VecBuffer},
     collection::{
         Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc, TryReserveError,
     },
@@ -101,7 +101,10 @@ impl core::error::Error for BitmapError {}
 
 /// A collection of bits.
 ///
-/// The validity bits are stored LSB-first in the bytes of a buffer.
+/// The bits are stored LSB-first in the bytes of a buffer. Constructing a
+/// bitmap and inspecting its range require only [`BufferStorage`]. Reading
+/// the bits requires a [`Buffer`].
+///
 /// A panicking extension leaves its committed prefix visible. The next
 /// extension overwrites any uncommitted bits.
 ///
@@ -122,7 +125,7 @@ impl core::error::Error for BitmapError {}
 /// let bitmap = [true, false, true].into_iter().collect::<Bitmap>();
 /// assert_eq!(bitmap.into_iter().collect::<Vec<_>>(), [true, false, true]);
 /// ```
-pub struct Bitmap<Storage: Buffer = VecBuffer> {
+pub struct Bitmap<Storage: BufferStorage = VecBuffer> {
     /// The bits of the bitmap are stored in this buffer of bytes.
     ///
     /// Invariant: the buffer stores at least `bytes_for_bits(offset + bits)`
@@ -142,11 +145,11 @@ impl<Storage: Buffer> BufferRef for Bitmap<Storage> {
     type Buffer = Storage::For<u8>;
 
     fn buffer_ref(&self) -> &Self::Buffer {
-        &self.buffer
+        self.as_buffer()
     }
 }
 
-impl<Storage: Buffer<For<u8>: Debug>> Debug for Bitmap<Storage> {
+impl<Storage: BufferStorage<For<u8>: Debug>> Debug for Bitmap<Storage> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Bitmap")
             .field("buffer", &self.buffer)
@@ -156,14 +159,14 @@ impl<Storage: Buffer<For<u8>: Debug>> Debug for Bitmap<Storage> {
     }
 }
 
-impl<Storage: Buffer> Bitmap<Storage> {
+impl<Storage: BufferStorage> Bitmap<Storage> {
     /// Constructs a [`Bitmap`] from its raw parts: a byte `buffer`, the number
     /// of `bits` it stores, and a bit `offset` into the buffer.
     ///
     /// # Errors
     ///
-    /// Returns a [`BitmapError`] when `offset + bits` exceeds the number of
-    /// bits available in the buffer (`8 * buffer.len()`).
+    /// Returns a [`BitmapError`] if `offset + bits` overflows or the range
+    /// extends beyond the bytes reported by [`BufferStorage::buffer_len`].
     ///
     /// # Examples
     ///
@@ -180,7 +183,7 @@ impl<Storage: Buffer> Bitmap<Storage> {
         bits: usize,
         offset: usize,
     ) -> Result<Self, BitmapError> {
-        let bytes = buffer.borrow().len();
+        let bytes = Storage::buffer_len::<u8>(&buffer);
         let capacity = bytes.saturating_mul(8);
         match offset.checked_add(bits) {
             Some(required) if required <= capacity => Ok(Self {
@@ -204,8 +207,8 @@ impl<Storage: Buffer> Bitmap<Storage> {
     ///
     /// # Panics
     ///
-    /// Panics when `offset + bits` exceeds the number of bits available in the
-    /// buffer (`8 * buffer.len()`).
+    /// Panics if `offset + bits` overflows or the range extends beyond
+    /// the bytes reported by [`BufferStorage::buffer_len`].
     ///
     /// # Examples
     ///
@@ -218,7 +221,7 @@ impl<Storage: Buffer> Bitmap<Storage> {
     /// ```
     #[must_use]
     pub fn from_parts(buffer: Storage::For<u8>, bits: usize, offset: usize) -> Self {
-        let capacity = buffer.borrow().len().saturating_mul(8);
+        let capacity = Storage::buffer_len::<u8>(&buffer).saturating_mul(8);
         assert!(
             offset
                 .checked_add(bits)
@@ -247,6 +250,38 @@ impl<Storage: Buffer> Bitmap<Storage> {
         self.offset
     }
 
+    /// Returns the raw parts of this [`Bitmap`]: its byte buffer, the number of
+    /// bits it stores, and the bit offset into the buffer.
+    ///
+    /// This is the inverse of [`Bitmap::try_from_parts`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use narrow::bitmap::Bitmap;
+    ///
+    /// let bitmap = Bitmap::<narrow::buffer::VecBuffer>::try_from_parts(
+    ///     vec![0b0000_0110], 2, 1,
+    /// ).unwrap();
+    /// assert_eq!(bitmap.into_parts(), (vec![0b0000_0110], 2, 1));
+    /// ```
+    #[must_use]
+    pub fn into_parts(self) -> (Storage::For<u8>, usize, usize) {
+        (self.buffer, self.bits, self.offset)
+    }
+
+    /// Borrows the entire backing byte buffer, including any padding.
+    ///
+    /// Use [`Self::bit_offset`] and [`Length::len`] to locate the logical bits.
+    /// If an extension trait also defines `as_buffer`, call its method with
+    /// qualified syntax such as `MyTrait::as_buffer(&bitmap)`.
+    #[must_use]
+    pub fn as_buffer(&self) -> &Storage::For<u8> {
+        &self.buffer
+    }
+}
+
+impl<Storage: Buffer> Bitmap<Storage> {
     /// Returns the bytes holding this bitmap's logical bits, or [`None`] when
     /// it is empty.
     fn byte_span(&self) -> Option<ByteSpan<'_>> {
@@ -342,26 +377,6 @@ impl<Storage: Buffer> Bitmap<Storage> {
         self.any_bit(false)
     }
 
-    /// Returns the raw parts of this [`Bitmap`]: its byte buffer, the number of
-    /// bits it stores, and the bit offset into the buffer.
-    ///
-    /// This is the inverse of [`Bitmap::try_from_parts`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use narrow::bitmap::Bitmap;
-    ///
-    /// let bitmap = Bitmap::<narrow::buffer::VecBuffer>::try_from_parts(
-    ///     vec![0b0000_0110], 2, 1,
-    /// ).unwrap();
-    /// assert_eq!(bitmap.into_parts(), (vec![0b0000_0110], 2, 1));
-    /// ```
-    #[must_use]
-    pub fn into_parts(self) -> (Storage::For<u8>, usize, usize) {
-        (self.buffer, self.bits, self.offset)
-    }
-
     /// Returns the bit index for the element at the provided index.
     /// See [`Bitmap::byte_index`].
     #[inline]
@@ -402,9 +417,9 @@ impl<Storage: Buffer> Bitmap<Storage> {
     }
 }
 
-impl<Storage: Buffer<For<u8>: Copy>> Copy for Bitmap<Storage> {}
+impl<Storage: BufferStorage<For<u8>: Copy>> Copy for Bitmap<Storage> {}
 
-impl<Storage: Buffer<For<u8>: Clone>> Clone for Bitmap<Storage> {
+impl<Storage: BufferStorage<For<u8>: Clone>> Clone for Bitmap<Storage> {
     fn clone(&self) -> Self {
         Self {
             buffer: self.buffer.clone(),
@@ -424,7 +439,7 @@ impl<Storage: EmptyBuffer<For<u8>: Default>> Default for Bitmap<Storage> {
     }
 }
 
-impl<Storage: Buffer> Length for Bitmap<Storage> {
+impl<Storage: BufferStorage> Length for Bitmap<Storage> {
     fn len(&self) -> usize {
         self.bits
     }
