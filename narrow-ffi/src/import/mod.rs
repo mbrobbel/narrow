@@ -7,7 +7,7 @@ use narrow::{
     bitmap::{Bitmap, ValidityBitmap},
     buffer::SliceBuffer,
     collection::Collection,
-    layout::ArrayItem,
+    layout::{ArrayItem, Memory},
     nullability::{NonNullable, Nullability, Nullable},
     offset::OffsetsError,
     validity::Validity,
@@ -427,18 +427,18 @@ trait ImportLayout<'array>: Sized {
 impl<'array, T> Import<'array> for Array<T, SliceBuffer<'array>>
 where
     T: ArrayItem,
-    T::Memory<SliceBuffer<'array>>: ImportLayout<'array>,
+    Memory<T, SliceBuffer<'array>>: ImportLayout<'array>,
 {
     unsafe fn validate_schema(schema: &ArrowSchema) -> Result<(), ImportError> {
         // SAFETY: The caller upholds the requirements of this method.
-        unsafe { <T::Memory<SliceBuffer<'array>> as ImportLayout>::validate_schema(schema) }?;
+        unsafe { <Memory<T, SliceBuffer<'array>> as ImportLayout>::validate_schema(schema) }?;
         Ok(())
     }
 
     unsafe fn import_array(array: &'array ArrowArray) -> Result<Self, ImportError> {
         // SAFETY: The caller upholds the requirements of this method.
         let memory =
-            unsafe { <T::Memory<SliceBuffer<'array>> as ImportLayout>::import_array(array) }?;
+            unsafe { <Memory<T, SliceBuffer<'array>> as ImportLayout>::import_array(array) }?;
         Ok(Self::from_buffer(memory))
     }
 }

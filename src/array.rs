@@ -5,7 +5,7 @@ use core::{fmt::Debug, ops::Range};
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
     collection::{Collection, CollectionAllocIn, CollectionRealloc, TryReserveError},
-    layout::ArrayItem,
+    layout::{ArrayItem, Memory},
     length::Length,
 };
 
@@ -14,11 +14,11 @@ use crate::{
 /// Each [`Buffer`] uses the Arrow layout selected by [`ArrayItem`]. Other
 /// storage can hold data that the host cannot read directly.
 ///
-/// In generic code that needs `T::Memory<S>`, use `S: Buffer` alone.
+/// In generic code that needs `Memory<T, S>`, use `S: Buffer` alone.
 /// Adding a redundant `S: ArrayStorage<T>` bound can prevent Rust from
-/// inferring that `S::Memory` is `T::Memory<S>`. If a supertrait requires
+/// inferring that `S::Memory` is `Memory<T, S>`. If a supertrait requires
 /// both bounds, state the equality explicitly with
-/// `S: Buffer + ArrayStorage<T, Memory = T::Memory<S>>`.
+/// `S: Buffer + ArrayStorage<T, Memory = Memory<T, S>>`.
 ///
 /// The backing memory must carry any ownership and borrowing constraints.
 /// [`Array::into_buffer`] removes the storage marker, and [`Array::from_buffer`]
@@ -94,7 +94,7 @@ pub trait ArrayStorage<T: ArrayItem> {
 }
 
 impl<T: ArrayItem, Storage: Buffer> ArrayStorage<T> for Storage {
-    type Memory = T::Memory<Storage>;
+    type Memory = Memory<T, Storage>;
 }
 
 /// An array of items `T` backed by the memory selected by [`ArrayStorage`].
@@ -237,7 +237,7 @@ impl<T: ArrayItem, Storage: ArrayStorage<T>> Array<T, Storage> {
 }
 
 impl<T: ArrayItem, Storage: Buffer> BufferRef for Array<T, Storage> {
-    type Buffer = T::Memory<Storage>;
+    type Buffer = Memory<T, Storage>;
 
     fn buffer_ref(&self) -> &Self::Buffer {
         self.as_buffer()
@@ -266,7 +266,7 @@ where
 
 impl<T: ArrayItem, Storage: EmptyBuffer> Default for Array<T, Storage>
 where
-    T::Memory<Storage>: Default,
+    Memory<T, Storage>: Default,
 {
     fn default() -> Self {
         Self(Default::default())
@@ -275,7 +275,7 @@ where
 
 impl<T: ArrayItem, U, Storage: Buffer> Extend<U> for Array<T, Storage>
 where
-    T::Memory<Storage>: Extend<U>,
+    Memory<T, Storage>: Extend<U>,
 {
     fn extend<I: IntoIterator<Item = U>>(&mut self, iter: I) {
         self.0.extend(iter);
@@ -290,7 +290,7 @@ impl<T: ArrayItem, Storage: ArrayStorage<T>> Length for Array<T, Storage> {
 
 impl<T: ArrayItem, U, Storage: Buffer> FromIterator<U> for Array<T, Storage>
 where
-    T::Memory<Storage>: FromIterator<U>,
+    Memory<T, Storage>: FromIterator<U>,
 {
     fn from_iter<I: IntoIterator<Item = U>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
@@ -299,7 +299,7 @@ where
 
 impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
     type View<'collection>
-        = <T::Memory<Storage> as Collection>::View<'collection>
+        = <Memory<T, Storage> as Collection>::View<'collection>
     where
         Self: 'collection;
 
@@ -310,7 +310,7 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
     }
 
     type OwnedRange<'collection>
-        = <T::Memory<Storage> as Collection>::OwnedRange<'collection>
+        = <Memory<T, Storage> as Collection>::OwnedRange<'collection>
     where
         Self: 'collection;
 
@@ -320,7 +320,7 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
     }
 
     type Iter<'collection>
-        = <T::Memory<Storage> as Collection>::Iter<'collection>
+        = <Memory<T, Storage> as Collection>::Iter<'collection>
     where
         Self: 'collection;
 
@@ -328,7 +328,7 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
         self.0.iter_views()
     }
 
-    type IntoIter = <T::Memory<Storage> as Collection>::IntoIter;
+    type IntoIter = <Memory<T, Storage> as Collection>::IntoIter;
 
     fn into_iter_owned(self) -> Self::IntoIter {
         self.0.into_iter_owned()
@@ -337,33 +337,33 @@ impl<T: ArrayItem, Storage: Buffer> Collection for Array<T, Storage> {
 
 impl<T: ArrayItem, Storage: Buffer> CollectionAllocIn for Array<T, Storage>
 where
-    T::Memory<Storage>: CollectionAllocIn,
+    Memory<T, Storage>: CollectionAllocIn,
 {
-    type Alloc = <T::Memory<Storage> as CollectionAllocIn>::Alloc;
+    type Alloc = <Memory<T, Storage> as CollectionAllocIn>::Alloc;
 
     fn with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Self {
-        Self(T::Memory::<Storage>::with_capacity_in(capacity, alloc))
+        Self(Memory::<T, Storage>::with_capacity_in(capacity, alloc))
     }
 
     fn from_iter_in<I: IntoIterator<Item = Self::Owned>>(iter: I, alloc: Self::Alloc) -> Self {
-        Self(T::Memory::<Storage>::from_iter_in(iter, alloc))
+        Self(Memory::<T, Storage>::from_iter_in(iter, alloc))
     }
 
     fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
-        T::Memory::<Storage>::try_with_capacity_in(capacity, alloc).map(Self)
+        Memory::<T, Storage>::try_with_capacity_in(capacity, alloc).map(Self)
     }
 
     fn try_from_iter_in<I: IntoIterator<Item = Self::Owned>>(
         iter: I,
         alloc: Self::Alloc,
     ) -> Result<Self, TryReserveError> {
-        T::Memory::<Storage>::try_from_iter_in(iter, alloc).map(Self)
+        Memory::<T, Storage>::try_from_iter_in(iter, alloc).map(Self)
     }
 }
 
 impl<T: ArrayItem, Storage: Buffer> CollectionRealloc for Array<T, Storage>
 where
-    T::Memory<Storage>: CollectionRealloc,
+    Memory<T, Storage>: CollectionRealloc,
 {
     fn allocator(&self) -> Self::Alloc {
         self.0.allocator()
@@ -432,8 +432,9 @@ mod tests {
 
     #[test]
     fn clone() {
-        fn clones<T: ArrayItem<Memory<VecBuffer>: Clone> + Clone + Debug + PartialEq>(items: &[T])
+        fn clones<T: ArrayItem + Clone + Debug + PartialEq>(items: &[T])
         where
+            Memory<T, VecBuffer>: Clone,
             Array<T>: FromIterator<T> + Collection<Owned = T>,
         {
             let array = items.iter().cloned().collect::<Array<T>>();
@@ -555,7 +556,7 @@ mod tests {
             array: &mut Array<T, Storage>,
             iter: I,
         ) where
-            T::Memory<Storage>: Extend<U>,
+            Memory<T, Storage>: Extend<U>,
         {
             array.extend(iter);
         }

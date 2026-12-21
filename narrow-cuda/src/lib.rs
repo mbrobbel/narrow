@@ -21,7 +21,7 @@ use std::fmt;
 
 use cuda_core::{DeviceBuffer, DeviceCopy};
 use narrow::{
-    array::ArrayStorage, bitmap::BitmapError, fixed_size::FixedSize, layout::LayoutItem,
+    array::ArrayStorage, bitmap::BitmapError, fixed_size::FixedSize, layout::ArrayItem,
     length::Length, nullability::Nullability,
 };
 
@@ -54,12 +54,12 @@ pub enum Cuda {}
 ///     values.as_device_buffer_mut();
 /// }
 /// ```
-pub struct Values<T: LayoutItem<Base: FixedSize + DeviceCopy>> {
+pub struct Values<T: ArrayItem<Base: FixedSize + DeviceCopy>> {
     values: DeviceBuffer<T::Base>,
     validity: <T::Nulls as Nullability>::Validity<(DeviceBuffer<u8>, usize)>,
 }
 
-impl<T: LayoutItem<Base: FixedSize + DeviceCopy>> Values<T> {
+impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Values<T> {
     /// Borrows the values buffer for an input parameter.
     ///
     /// In generic code, `T: FixedSize + DeviceCopy` supports both `T` and
@@ -67,12 +67,16 @@ impl<T: LayoutItem<Base: FixedSize + DeviceCopy>> Values<T> {
     /// This borrow gives no information about which rows are valid. For
     /// `Values<Option<T>>`, use [`validity`](Self::validity) to check for a bitmap.
     ///
+    /// Adding `Option<T>: ArrayItem` can prevent Rust from inferring that
+    /// the base type is `T`. Omit that redundant bound or make the mapping
+    /// explicit with `Option<T>: ArrayItem<Base = T, Nulls = Nullable>`.
+    ///
     /// ```
     /// use cuda_core::{DeviceBuffer, DeviceCopy};
-    /// use narrow::{array::Array, fixed_size::FixedSize, layout::{ArrayItem, LayoutItem}};
+    /// use narrow::{array::Array, fixed_size::FixedSize, layout::ArrayItem};
     /// use narrow_cuda::Cuda;
     ///
-    /// fn buffer<I: LayoutItem<Base: FixedSize + DeviceCopy>>(
+    /// fn buffer<I: ArrayItem<Base: FixedSize + DeviceCopy>>(
     ///     column: &Array<I, Cuda>,
     /// ) -> &DeviceBuffer<I::Base> {
     ///     column.as_buffer().as_device_buffer()
@@ -237,12 +241,12 @@ impl<T: FixedSize + DeviceCopy> Values<Option<T>> {
     }
 }
 
-impl<T: LayoutItem<Base: FixedSize + DeviceCopy>> Length for Values<T> {
+impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Length for Values<T> {
     fn len(&self) -> usize {
         self.values.len()
     }
 }
 
-impl<T: LayoutItem<Base: FixedSize + DeviceCopy>> ArrayStorage<T> for Cuda {
+impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> ArrayStorage<T> for Cuda {
     type Memory = Values<T>;
 }

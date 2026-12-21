@@ -9,7 +9,7 @@ use narrow::{
     bitmap::ValidityBitmap,
     buffer::{Buffer, BufferRef},
     collection::ChildRef,
-    layout::{ArrayItem, fixed_size_list::FixedSizeList},
+    layout::{ArrayItem, Memory, fixed_size_list::FixedSizeList},
     nullability::{NonNullable, Nullability, Nullable},
 };
 
@@ -21,13 +21,13 @@ impl<T, const N: usize, Storage> ArrowArrayLayout for FixedSizeList<T, N, NonNul
 where
     T: ArrayItem,
     Storage: Buffer,
-    T::Memory<Storage>: ArrowArrayLayout + 'static,
+    Memory<T, Storage>: ArrowArrayLayout + 'static,
 {
     type Buffers = [BufferPointer; 1];
     type Children = [Exported; 1];
 
     fn schema() -> ArrowSchema {
-        ArrowSchema::fixed_size_list::<N, NonNullable>(<T::Memory<Storage>>::schema())
+        ArrowSchema::fixed_size_list::<N, NonNullable>(Memory::<T, Storage>::schema())
     }
 
     fn buffers(&self, checker: &mut Checker<'_>) -> Result<Self::Buffers, ExportError> {
@@ -47,13 +47,13 @@ impl<T, const N: usize, Storage> ArrowArrayLayout for FixedSizeList<T, N, Nullab
 where
     T: ArrayItem,
     Storage: Buffer,
-    T::Memory<Storage>: ArrowArrayLayout + 'static,
+    Memory<T, Storage>: ArrowArrayLayout + 'static,
 {
     type Buffers = [BufferPointer; 1];
     type Children = [Exported; 1];
 
     fn schema() -> ArrowSchema {
-        ArrowSchema::fixed_size_list::<N, Nullable>(<T::Memory<Storage>>::schema())
+        ArrowSchema::fixed_size_list::<N, Nullable>(Memory::<T, Storage>::schema())
     }
 
     fn buffers(&self, checker: &mut Checker<'_>) -> Result<Self::Buffers, ExportError> {

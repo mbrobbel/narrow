@@ -38,141 +38,152 @@ pub mod variable_size_list;
 /// ```
 pub trait MemoryLayout: Collection {}
 
-/// Mapping a base type to its physical memory layout.
+/// Selects the default physical layout for a base type and nullability.
 ///
-/// `Layout` captures Arrow's mapping from a logical Rust type to physical
-/// memory while leaving nullability and buffer ownership as independent type
-/// parameters:
+/// Implement `Layout<NonNullable>` to store `T`. Also implement
+/// `Layout<Nullable>` to store `Option<T>`. A single implementation generic
+/// over [`Nullability`] can supply both layouts, as for primitives and lists.
 ///
-/// ```text
-/// base type T
-///     | Layout::Memory<Nulls, Storage>
-///     v
-/// physical MemoryLayout + Collection
-/// ```
+/// Each layout returns the requested Rust item when reading an owned row.
+/// How it represents missing values is up to the layout.
 ///
 /// # Examples
 ///
 /// ```
 /// use narrow::{buffer::VecBuffer, layout::{Layout, boolean::Boolean}, nullability::NonNullable};
 ///
-/// fn assert_layout<T: Layout<Memory<NonNullable, VecBuffer> = Boolean>>() {}
+/// fn assert_layout<T: Layout<NonNullable, Memory<VecBuffer> = Boolean>>() {}
 /// assert_layout::<bool>();
 /// ```
-pub trait Layout: Sized {
-    /// The Arrow physical memory layout of this type.
-    type Memory<Nulls: Nullability, Storage: Buffer>: MemoryLayout<Owned = Nulls::Item<Self>>;
+///
+/// ```
+/// use narrow::{buffer::Buffer, collection::Collection, layout::Layout, nullability::Nullability};
+///
+/// fn first<T: Layout<N>, N: Nullability, S: Buffer>(rows: &T::Memory<S>) -> Option<N::Item<T>> {
+///     rows.owned(0)
+/// }
+/// ```
+///
+/// Generic code that needs both forms can request both layouts.
+///
+/// ```
+/// use narrow::{array::Array, layout::Layout, nullability::{NonNullable, Nullable}};
+///
+/// fn columns<T: Layout<NonNullable> + Layout<Nullable>>(a: &Array<T>, b: &Array<Option<T>>) {}
+/// ```
+pub trait Layout<Nulls: Nullability>: Sized {
+    /// The Arrow representation for the selected buffer storage.
+    type Memory<Storage: Buffer>: MemoryLayout<Owned = Nulls::Item<Self>>;
 }
 
-/// Marker for base types whose layout supports Arrow validity bitmaps.
+/// Decomposes a Rust array item into its base type and outer nullability.
 ///
-/// This is a compile-time proof used to gate `Option<T>`. It prevents a
-/// nullable array item from selecting a layout that cannot carry Arrow
-/// validity information. The unit type `()` cannot carry such a bitmap.
-///
-/// # Examples
-///
-/// ```
-/// use narrow::layout::NullableLayout;
-///
-/// fn assert_nullable<T: NullableLayout>() {}
-/// assert_nullable::<Vec<i32>>();
-/// ```
-pub trait NullableLayout: Layout {}
-
-/// Mapping an array item type to its complete physical memory layout.
-///
-/// This is the user-facing composition step. It resolves both the base layout
-/// and item nullability, so a concrete Rust item type fully determines its
-/// Arrow representation for the chosen storage backend:
+/// A storage backend can use these types without choosing a [`Buffer`].
+/// [`Memory`] combines them with a buffer to select a concrete layout.
 ///
 /// ```text
-/// T         -> Layout::Memory<NonNullable, Storage>
-/// Option<T> -> Layout::Memory<Nullable, Storage>
+/// Item                       Base               Nulls
+/// i32                        i32                NonNullable
+/// Option<i32>                i32                Nullable
+/// Option<Vec<Option<i32>>>   Vec<Option<i32>>   Nullable
 /// ```
 ///
-/// The unit type `()` selects [`null::Nulls`] directly, without a
-/// nullable variant or storage buffers.
+/// A list's child selects its own layout. The unit type `()` uses
+/// [`NonNullable`] because its Rust item has no outer `Option`. Its Arrow
+/// [`null::Nulls`] layout still represents every row as null.
 ///
 /// # Examples
 ///
 /// ```
-/// use narrow::{buffer::VecBuffer, layout::{ArrayItem, boolean::Boolean}, nullability::Nullable};
+/// use narrow::{layout::ArrayItem, nullability::{NonNullable, Nullable}};
 ///
-/// fn assert_item<T: ArrayItem<Memory<VecBuffer> = Boolean<Nullable>>>() {}
-/// assert_item::<Option<bool>>();
-/// ```
-pub trait ArrayItem: Sized {
-    /// The Arrow physical memory layout of this array item type.
-    type Memory<Storage: Buffer>: MemoryLayout<Owned = Self>;
-}
-
-/// The base type and nullability of an item that uses a [`Layout`].
-///
-/// Storage backends can inspect these types without choosing a [`Buffer`].
-/// Both `T` and `Option<T>` use the same base type. Only the outermost
-/// `Option` determines the nullability of this column. The unit type `()`
-/// implements [`ArrayItem`] directly and has no base layout.
-///
-/// # Examples
-///
-/// ```
-/// use narrow::{layout::LayoutItem, nullability::{NonNullable, Nullable}};
-///
-/// fn required<I: LayoutItem<Base = i32, Nulls = NonNullable>>() {}
-/// fn optional<I: LayoutItem<Base = i32, Nulls = Nullable>>() {}
+/// fn required<I: ArrayItem<Base = i32, Nulls = NonNullable>>() {}
+/// fn optional<I: ArrayItem<Base = i32, Nulls = Nullable>>() {}
 /// required::<i32>();
 /// optional::<Option<i32>>();
 /// ```
-pub trait LayoutItem: ArrayItem {
-    /// The type whose layout holds the values.
-    type Base: Layout;
+///
+/// Every base type supports a required column. A nullable layout alone
+/// cannot establish that guarantee.
+///
+/// ```compile_fail,E0277
+/// use narrow::{layout::{ArrayItem, Layout}, nullability::Nullable};
+///
+/// fn assert_item<I: ArrayItem>() {}
+/// fn missing_required_layout<T: Layout<Nullable>>() {
+///     assert_item::<Option<T>>();
+/// }
+/// ```
+///
+/// A second `Option` would need another level of validity for the same column.
+///
+/// ```compile_fail,E0277
+/// use narrow::layout::ArrayItem;
+///
+/// fn assert_item<I: ArrayItem>() {}
+/// assert_item::<Option<Option<i32>>>();
+/// ```
+pub trait ArrayItem: Sized {
+    /// The required item type, with layouts for itself and this column.
+    type Base: Layout<NonNullable> + Layout<Self::Nulls>;
 
-    /// Whether this column can contain nulls.
+    /// Reapplying this nullability to the base type recovers the item.
     type Nulls: Nullability<Item<Self::Base> = Self>;
 }
 
-impl<T: Layout> LayoutItem for T {
+/// The default physical layout of item `I` in the given [`Buffer`] storage.
+///
+/// Different physical layouts can return the same Rust item. For example,
+/// `Vec<T>` selects 32-bit offsets by default. A field can use
+/// [`VariableSizeList`] with 64-bit offsets and still return `Vec<T>`.
+///
+/// # Examples
+///
+/// ```
+/// use narrow::{
+///     buffer::VecBuffer, collection::Collection,
+///     layout::{Memory, MemoryLayout, variable_size_list::VariableSizeList},
+///     nullability::Nullable,
+/// };
+///
+/// type Row = Option<Vec<Option<i32>>>;
+/// fn first(rows: &impl MemoryLayout<Owned = Row>) -> Option<Row> {
+///     rows.owned(0)
+/// }
+///
+/// let rows = [Some(vec![Some(1), None]), None];
+/// let standard: Memory<Row, VecBuffer> = rows.clone().into_iter().collect();
+/// let large: VariableSizeList<Option<i32>, Nullable, i64> = rows.into_iter().collect();
+/// assert_eq!(first(&standard), first(&large));
+/// ```
+pub type Memory<I, Storage> =
+    <<I as ArrayItem>::Base as Layout<<I as ArrayItem>::Nulls>>::Memory<Storage>;
+
+impl<T: Layout<NonNullable>> ArrayItem for T {
     type Base = T;
     type Nulls = NonNullable;
 }
 
-impl<T: NullableLayout> LayoutItem for Option<T> {
+impl<T: Layout<NonNullable> + Layout<Nullable>> ArrayItem for Option<T> {
     type Base = T;
     type Nulls = Nullable;
 }
 
-impl<T: Layout> ArrayItem for T {
-    type Memory<Storage: Buffer> = T::Memory<NonNullable, Storage>;
+impl<Nulls: Nullability> Layout<Nulls> for bool {
+    type Memory<Storage: Buffer> = Boolean<Nulls, Storage>;
 }
 
-impl<T: NullableLayout> ArrayItem for Option<T> {
-    type Memory<Storage: Buffer> = T::Memory<Nullable, Storage>;
+impl<T: FixedSize, Nulls: Nullability> Layout<Nulls> for T {
+    type Memory<Storage: Buffer> = FixedSizePrimitive<T, Nulls, Storage>;
 }
 
-impl Layout for bool {
-    type Memory<Nulls: Nullability, Storage: Buffer> = Boolean<Nulls, Storage>;
+impl<T: ArrayItem, const N: usize, Nulls: Nullability> Layout<Nulls> for [T; N] {
+    type Memory<Storage: Buffer> = FixedSizeList<T, N, Nulls, Storage>;
 }
 
-impl NullableLayout for bool {}
-
-impl<T: FixedSize> Layout for T {
-    type Memory<Nulls: Nullability, Storage: Buffer> = FixedSizePrimitive<T, Nulls, Storage>;
+impl<T: ArrayItem, Nulls: Nullability> Layout<Nulls> for Vec<T> {
+    type Memory<Storage: Buffer> = VariableSizeList<T, Nulls, i32, Storage>;
 }
-
-impl<T: FixedSize> NullableLayout for T {}
-
-impl<T: ArrayItem, const N: usize> Layout for [T; N] {
-    type Memory<Nulls: Nullability, Storage: Buffer> = FixedSizeList<T, N, Nulls, Storage>;
-}
-
-impl<T: ArrayItem, const N: usize> NullableLayout for [T; N] {}
-
-impl<T: ArrayItem> Layout for Vec<T> {
-    type Memory<Nulls: Nullability, Storage: Buffer> = VariableSizeList<T, Nulls, i32, Storage>;
-}
-
-impl<T: ArrayItem> NullableLayout for Vec<T> {}
 
 #[cfg(test)]
 mod tests {
@@ -181,15 +192,22 @@ mod tests {
     use alloc::vec::Vec;
 
     use crate::{
-        buffer::VecBuffer,
+        array::Array,
+        buffer::{Buffer, VecBuffer},
+        collection::Collection,
+        fixed_size::{FixedSize, FixedSizeArray},
         layout::{
-            ArrayItem, boolean::Boolean, fixed_size_list::FixedSizeList,
+            ArrayItem, Layout, boolean::Boolean, fixed_size_list::FixedSizeList,
             fixed_size_primitive::FixedSizePrimitive, variable_size_list::VariableSizeList,
         },
         nullability::{NonNullable, Nullable},
     };
 
-    fn assert_memory<T: ArrayItem<Memory<VecBuffer> = Memory>, Memory>() {}
+    fn assert_memory<T: ArrayItem, M>()
+    where
+        T::Base: Layout<T::Nulls, Memory<VecBuffer> = M>,
+    {
+    }
 
     #[test]
     fn array_item_selects_nullability() {
@@ -198,9 +216,36 @@ mod tests {
         assert_memory::<Option<bool>, Boolean<Nullable, VecBuffer>>();
         assert_memory::<i32, FixedSizePrimitive<i32, NonNullable, VecBuffer>>();
         assert_memory::<Option<i32>, FixedSizePrimitive<i32, Nullable, VecBuffer>>();
+        assert_memory::<FixedSizeArray<i32, 2>, FixedSizePrimitive<FixedSizeArray<i32, 2>>>();
+        assert_memory::<[i32; 2], FixedSizeList<i32, 2>>();
         assert_memory::<[Option<i32>; 2], FixedSizeList<Option<i32>, 2>>();
         assert_memory::<Option<[Option<i32>; 2]>, FixedSizeList<Option<i32>, 2, Nullable>>();
         assert_memory::<Vec<Option<i32>>, VariableSizeList<Option<i32>>>();
         assert_memory::<Option<Vec<Option<i32>>>, VariableSizeList<Option<i32>, Nullable>>();
+    }
+
+    #[test]
+    fn every_base_supports_a_required_column() {
+        fn first<I: ArrayItem, S: Buffer>(column: &Array<I::Base, S>) -> Option<I::Base> {
+            column.owned(0)
+        }
+
+        let column: Array<Vec<Option<i32>>> = [alloc::vec![None]].into_iter().collect();
+        assert_eq!(
+            first::<Option<Vec<Option<i32>>>, _>(&column),
+            Some(alloc::vec![None])
+        );
+    }
+
+    #[test]
+    fn fixed_size_item_keeps_its_primitive_layout() {
+        fn values<T: FixedSize + ArrayItem, S: Buffer>(
+            column: &Array<T, S>,
+        ) -> &FixedSizePrimitive<T, NonNullable, S> {
+            column.as_buffer()
+        }
+
+        let column: Array<i32> = [1, 2].into_iter().collect();
+        assert!(core::ptr::eq(values(&column), column.as_buffer()));
     }
 }

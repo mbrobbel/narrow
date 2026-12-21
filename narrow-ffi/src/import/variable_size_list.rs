@@ -4,7 +4,7 @@ use core::{ffi::CStr, mem, slice};
 
 use narrow::{
     buffer::SliceBuffer,
-    layout::{ArrayItem, variable_size_list::VariableSizeList},
+    layout::{ArrayItem, Memory, variable_size_list::VariableSizeList},
     offset::Offsets,
 };
 
@@ -18,7 +18,7 @@ where
     T: ArrayItem,
     Nulls: ImportNullability<'array>,
     OffsetItem: ArrowListOffset,
-    T::Memory<SliceBuffer<'array>>: ImportLayout<'array>,
+    Memory<T, SliceBuffer<'array>>: ImportLayout<'array>,
 {
     const FLAGS: i64 = Nulls::FLAGS;
     const BUFFERS: i64 = 2;
@@ -31,7 +31,7 @@ where
     unsafe fn validate_child_schemas(schema: &ArrowSchema) -> Result<(), ImportError> {
         // SAFETY: The caller upholds the child schema requirements of
         // `ImportLayout::validate_child_schemas`.
-        unsafe { Self::validate_child_schema::<T::Memory<SliceBuffer<'array>>>(schema, 0) }
+        unsafe { Self::validate_child_schema::<Memory<T, SliceBuffer<'array>>>(schema, 0) }
     }
 
     unsafe fn import_validated(
@@ -62,7 +62,7 @@ where
 
         // SAFETY: Common parent fields are validated and the caller upholds
         // the Arrow C Data requirements for the retained child structures.
-        let child = unsafe { Self::import_child::<T::Memory<SliceBuffer<'array>>>(array, 0) }?;
+        let child = unsafe { Self::import_child::<Memory<T, SliceBuffer<'array>>>(array, 0) }?;
         let offsets = Offsets::try_from_parts(child, offset_values)
             .map_err(|error| ImportError::InvalidOffsets { error })?;
 

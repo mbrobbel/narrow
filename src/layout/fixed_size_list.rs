@@ -5,7 +5,7 @@ use crate::{
     collection::{
         Collection, CollectionAllocIn, CollectionRealloc, TryReserveError, flatten::Flatten,
     },
-    layout::{ArrayItem, MemoryLayout},
+    layout::{ArrayItem, Memory, MemoryLayout},
     length::Length,
     nullability::{NonNullable, Nullability},
 };
@@ -37,7 +37,7 @@ pub struct FixedSizeList<
     const N: usize,
     Nulls: Nullability = NonNullable,
     Storage: Buffer = VecBuffer,
->(Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>);
+>(Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>);
 
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> MemoryLayout
     for FixedSizeList<T, N, Nulls, Storage>
@@ -59,7 +59,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer>
     /// assert_eq!(restored.owned(0), Some([1, 2]));
     /// ```
     #[must_use]
-    pub fn from_buffer(buffer: Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>) -> Self {
+    pub fn from_buffer(buffer: Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>) -> Self {
         Self(buffer)
     }
 
@@ -76,7 +76,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer>
     /// assert_eq!(values.into_buffer().len(), 1);
     /// ```
     #[must_use]
-    pub fn into_buffer(self) -> Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage> {
+    pub fn into_buffer(self) -> Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage> {
         self.0
     }
 }
@@ -84,7 +84,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer>
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> BufferRef
     for FixedSizeList<T, N, Nulls, Storage>
 {
-    type Buffer = Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>;
+    type Buffer = Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>;
 
     fn buffer_ref(&self) -> &Self::Buffer {
         &self.0
@@ -94,7 +94,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> BufferRe
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Debug
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: Debug,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: Debug,
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("FixedSizeList").field(&self.0).finish()
@@ -104,14 +104,14 @@ where
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Copy
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: Copy,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: Copy,
 {
 }
 
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Clone
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: Clone,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: Clone,
 {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -121,7 +121,7 @@ where
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: EmptyBuffer> Default
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: Default,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: Default,
 {
     fn default() -> Self {
         Self(Default::default())
@@ -131,7 +131,7 @@ where
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Extend<Nulls::Item<[T; N]>>
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: Extend<Nulls::Item<[T; N]>>,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: Extend<Nulls::Item<[T; N]>>,
 {
     fn extend<I: IntoIterator<Item = Nulls::Item<[T; N]>>>(&mut self, iter: I) {
         self.0.extend(iter);
@@ -141,7 +141,7 @@ where
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer>
     FromIterator<Nulls::Item<[T; N]>> for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: FromIterator<Nulls::Item<[T; N]>>,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: FromIterator<Nulls::Item<[T; N]>>,
 {
     fn from_iter<I: IntoIterator<Item = Nulls::Item<[T; N]>>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
@@ -160,7 +160,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Collecti
     for FixedSizeList<T, N, Nulls, Storage>
 {
     type View<'collection>
-        = <Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage> as Collection>::View<
+        = <Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage> as Collection>::View<
         'collection,
     >
     where
@@ -173,7 +173,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Collecti
     }
 
     type OwnedRange<'collection>
-        = <Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage> as Collection>::OwnedRange<
+        = <Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage> as Collection>::OwnedRange<
         'collection,
     >
     where
@@ -185,7 +185,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Collecti
     }
 
     type Iter<'collection>
-        = <Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage> as Collection>::Iter<
+        = <Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage> as Collection>::Iter<
         'collection,
     >
     where
@@ -196,7 +196,7 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Collecti
     }
 
     type IntoIter =
-        <Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage> as Collection>::IntoIter;
+        <Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage> as Collection>::IntoIter;
 
     fn into_iter_owned(self) -> Self::IntoIter {
         self.0.into_iter_owned()
@@ -206,14 +206,14 @@ impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> Collecti
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> CollectionAllocIn
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: CollectionAllocIn,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: CollectionAllocIn,
 {
     type Alloc =
-        <Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage> as CollectionAllocIn>::Alloc;
+        <Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage> as CollectionAllocIn>::Alloc;
 
     fn with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Self {
         Self(
-            Nulls::Collection::<Flatten<T::Memory<Storage>, N>, Storage>::with_capacity_in(
+            Nulls::Collection::<Flatten<Memory<T, Storage>, N>, Storage>::with_capacity_in(
                 capacity, alloc,
             ),
         )
@@ -221,12 +221,12 @@ where
 
     fn from_iter_in<I: IntoIterator<Item = Self::Owned>>(iter: I, alloc: Self::Alloc) -> Self {
         Self(
-            Nulls::Collection::<Flatten<T::Memory<Storage>, N>, Storage>::from_iter_in(iter, alloc),
+            Nulls::Collection::<Flatten<Memory<T, Storage>, N>, Storage>::from_iter_in(iter, alloc),
         )
     }
 
     fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
-        Nulls::Collection::<Flatten<T::Memory<Storage>, N>, Storage>::try_with_capacity_in(
+        Nulls::Collection::<Flatten<Memory<T, Storage>, N>, Storage>::try_with_capacity_in(
             capacity, alloc,
         )
         .map(Self)
@@ -236,7 +236,7 @@ where
         iter: I,
         alloc: Self::Alloc,
     ) -> Result<Self, TryReserveError> {
-        Nulls::Collection::<Flatten<T::Memory<Storage>, N>, Storage>::try_from_iter_in(iter, alloc)
+        Nulls::Collection::<Flatten<Memory<T, Storage>, N>, Storage>::try_from_iter_in(iter, alloc)
             .map(Self)
     }
 }
@@ -244,7 +244,7 @@ where
 impl<T: ArrayItem, const N: usize, Nulls: Nullability, Storage: Buffer> CollectionRealloc
     for FixedSizeList<T, N, Nulls, Storage>
 where
-    Nulls::Collection<Flatten<T::Memory<Storage>, N>, Storage>: CollectionRealloc,
+    Nulls::Collection<Flatten<Memory<T, Storage>, N>, Storage>: CollectionRealloc,
 {
     fn allocator(&self) -> Self::Alloc {
         self.0.allocator()
