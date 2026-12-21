@@ -1,0 +1,2 @@
+# Only the cuda-oxide backend can link the kernels in tests/gpu.rs.
+extra-rustflags = ["--cfg", "narrow_cuda_tests"]

@@ -1,0 +1,25 @@
+[package]
+name = "narrow-cuda"
+description = "CUDA device buffer storage for Narrow arrays"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[workspace]
+
+# cuda-oxide needs optimized, non-incremental MIR for Bitmap::from_parts.
+[profile.test.package.narrow]
+opt-level = 2
+incremental = false
+
+[dependencies]
+narrow = { path = ".." }
+cuda-core = { git = "https://github.com/mbrobbel/cuda-rust.git", rev = "0dec1d50463b36dc9b6de4edd6bb2f51d319be9d" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(narrow_cuda_tests)"] }
+
+[target.'cfg(narrow_cuda_tests)'.dev-dependencies]
+cuda-host = { features = ["async"], git = "https://github.com/mbrobbel/cuda-rust.git", rev = "0dec1d50463b36dc9b6de4edd6bb2f51d319be9d" }
+cuda-device = { git = "https://github.com/mbrobbel/cuda-rust.git", rev = "0dec1d50463b36dc9b6de4edd6bb2f51d319be9d" }
