@@ -14,8 +14,10 @@ use crate::{
     length::Length,
 };
 
-/// A collection that flattens an inner collection and exposes its items as
-/// arrays with N items.
+/// A flat child grouped into arrays of `N` items.
+///
+/// The child's [`Length`] determines how many groups it holds. Accessing
+/// the items in those groups requires a [`Collection`].
 ///
 /// Arrow fixed-size lists are one flat child collection plus a constant width,
 /// rather than a collection of separately allocated arrays. `Flatten` presents
@@ -30,6 +32,16 @@ use crate::{
 /// assert_eq!(values.owned(1), Some([3, 4]));
 /// ```
 ///
+/// A length alone gives the number of groups but cannot supply their items.
+///
+/// ```compile_fail,E0277
+/// use narrow::{collection::{Collection, flatten::Flatten}, length::Length};
+///
+/// fn read<C: Length>(pairs: &Flatten<C, 2>) {
+///     let _ = Collection::view(pairs, 0);
+/// }
+/// ```
+///
 /// The chunk size `N` must be non-zero. Constructing a `Flatten` with `N = 0`
 /// is a compile-time error:
 ///
@@ -39,9 +51,9 @@ use crate::{
 /// let values = Flatten::<Vec<i32>, 0>::default();
 /// ```
 #[derive(Clone, Copy, Debug)]
-pub struct Flatten<C: Collection, const N: usize>(C);
+pub struct Flatten<C: Length, const N: usize>(C);
 
-impl<C: Collection, const N: usize> Flatten<C, N> {
+impl<C: Length, const N: usize> Flatten<C, N> {
     /// Wraps `child`, rejecting `N = 0` at compile time.
     ///
     /// Every constructor goes through this function, so no `Flatten` with a
@@ -52,7 +64,7 @@ impl<C: Collection, const N: usize> Flatten<C, N> {
     }
 }
 
-impl<C: Collection + Default, const N: usize> Default for Flatten<C, N> {
+impl<C: Length + Default, const N: usize> Default for Flatten<C, N> {
     /// Wraps the default child collection.
     ///
     /// # Panics
@@ -102,7 +114,7 @@ impl fmt::Display for FlattenError {
 
 impl core::error::Error for FlattenError {}
 
-impl<C: Collection, const N: usize> Flatten<C, N> {
+impl<C: Length, const N: usize> Flatten<C, N> {
     /// Constructs a [`Flatten`] from a `child` collection.
     ///
     /// # Errors
@@ -171,17 +183,26 @@ impl<C: Collection, const N: usize> Flatten<C, N> {
     pub fn into_parts(self) -> C {
         self.0
     }
+
+    /// Borrows the flat child, including any partial trailing group left by
+    /// an interrupted extension.
+    /// If an extension trait also defines `as_child`, call its method with
+    /// qualified syntax such as `MyTrait::as_child(&groups)`.
+    #[must_use]
+    pub fn as_child(&self) -> &C {
+        &self.0
+    }
 }
 
 impl<C: Collection, const N: usize> ChildRef for Flatten<C, N> {
     type Child = C;
 
     fn child_ref(&self) -> &Self::Child {
-        &self.0
+        self.as_child()
     }
 }
 
-impl<C: Collection, const N: usize> Length for Flatten<C, N> {
+impl<C: Length, const N: usize> Length for Flatten<C, N> {
     fn len(&self) -> usize {
         self.0.len().strict_div(N)
     }
