@@ -8,9 +8,9 @@
 //! ```
 //! use cuda_core::DeviceBuffer;
 //! use narrow::{array::Array, length::Length};
-//! use narrow_cuda::{Cuda, Values};
+//! use narrow_cuda::{CudaDeviceBuffer, Values};
 //!
-//! fn wrap(buffer: DeviceBuffer<i32>) -> Array<i32, Cuda> {
+//! fn wrap(buffer: DeviceBuffer<i32>) -> Array<i32, CudaDeviceBuffer> {
 //!     let len = buffer.len();
 //!     let array = Array::from_buffer(Values::from_device_buffer(buffer));
 //!     assert_eq!(array.len(), len);
@@ -28,13 +28,13 @@ use narrow::{array::ArrayStorage, fixed_size::FixedSize, length::Length};
 ///
 /// ```compile_fail,E0599
 /// use narrow::{array::Array, collection::Collection};
-/// use narrow_cuda::Cuda;
+/// use narrow_cuda::CudaDeviceBuffer;
 ///
-/// fn read_on_host(array: &Array<i32, Cuda>) -> Option<i32> {
+/// fn read_on_host(array: &Array<i32, CudaDeviceBuffer>) -> Option<i32> {
 ///     array.view(0)
 /// }
 /// ```
-pub enum Cuda {}
+pub enum CudaDeviceBuffer {}
 
 /// One device element per row. Wrapping a buffer moves the handle without copying data.
 pub struct Values<T>(DeviceBuffer<T>);
@@ -70,6 +70,6 @@ impl<T> Length for Values<T> {
     }
 }
 
-impl<T: FixedSize + DeviceCopy> ArrayStorage<T> for Cuda {
+impl<T: FixedSize + DeviceCopy> ArrayStorage<T> for CudaDeviceBuffer {
     type Memory = Values<T>;
 }
