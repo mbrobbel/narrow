@@ -1,14 +1,16 @@
-//! Assemble the same nullable pairs over opaque allocations and readable slices.
+//! Assemble the same layouts over opaque allocations and readable slices.
 
 use narrow::{
     bitmap::{Bitmap, BitmapError, ValidityBitmap},
-    buffer::{BufferStorage, SliceBuffer},
+    buffer::{Buffer, BufferRef, BufferStorage, SliceBuffer},
     collection::{
         ChildRef, Collection,
         flatten::{Flatten, FlattenError},
     },
     fixed_size::FixedSize,
+    layout::{boolean::Boolean, fixed_size_primitive::FixedSizePrimitive},
     length::Length,
+    nullability::{NonNullable, Nullability, Nullable},
     validity::{Validity, ValidityError},
 };
 
@@ -25,6 +27,72 @@ impl<T> Length for Allocation<T> {
 
 impl BufferStorage for Opaque {
     type For<T: FixedSize> = Allocation<T>;
+}
+
+#[test]
+fn primitive_storage_preserves_the_allocation_and_omitted_mask() {
+    let values = Allocation(Box::new([2_i32, 3, 5]));
+    let ptr = values.0.as_ptr();
+    let required = FixedSizePrimitive::<i32, NonNullable, Opaque>::from_buffer(values);
+    assert_eq!(required.len(), 3);
+    assert_eq!(required.as_buffer().0.as_ptr(), ptr);
+
+    let optional = FixedSizePrimitive::<i32, Nullable, Opaque>::from_buffer(
+        Validity::from_collection(required.into_buffer()),
+    );
+    assert_eq!(optional.len(), 3);
+    assert!(optional.as_buffer().as_parts().1.is_none());
+    let (values, mask) = optional.into_buffer().into_parts();
+    assert!(mask.is_none());
+    assert_eq!(values.0.as_ptr(), ptr);
+}
+
+fn flags<B: BufferStorage>(values: B::For<u8>, bits: B::For<u8>) -> Boolean<Nullable, B> {
+    let values = Boolean::<NonNullable, B>::from_buffer(Bitmap::from_parts(values, 3, 7));
+    let mask = Bitmap::from_parts(bits, values.len(), 1);
+    Boolean::from_buffer(Validity::from_parts(values.into_buffer(), mask))
+}
+
+#[test]
+fn boolean_storage_preserves_independent_bit_offsets() {
+    let values = Allocation(Box::new([0x80_u8, 0x01]));
+    let bits = Allocation(Box::new([0b1010_u8]));
+    let ptrs = (values.0.as_ptr(), bits.0.as_ptr());
+    let stored = flags::<Opaque>(values, bits);
+    assert_eq!(stored.len(), 3);
+    let (values, mask) = stored.as_buffer().as_parts();
+    assert_eq!(values.bit_offset(), 7);
+    assert_eq!(mask.unwrap().bit_offset(), 1);
+
+    let (values, mask) = stored.into_buffer().into_parts();
+    let (values, _, _) = values.into_parts();
+    let (bits, _, _) = mask.unwrap().into_parts();
+    assert_eq!((values.0.as_ptr(), bits.0.as_ptr()), ptrs);
+    let rows = flags::<SliceBuffer>(&values.0, &bits.0);
+    assert_eq!(rows.view(0), Some(Some(true)));
+    assert_eq!(rows.view(1), Some(None));
+    assert_eq!(rows.view(2), Some(Some(false)));
+    assert_eq!(rows.view(3), None);
+}
+
+#[test]
+fn generic_readers_retain_the_collection_and_owned_row_types() {
+    fn first<N: Nullability, B: Buffer>(
+        values: N::Collection<B::For<i32>, B>,
+    ) -> Option<N::Item<i32>>
+    where
+        N::Storage<B::For<i32>, B>: Copy,
+    {
+        let rows = FixedSizePrimitive::<i32, N, B>::from_buffer(values.into());
+        let recovered: N::Collection<B::For<i32>, B> = rows.into_buffer().into();
+        assert_eq!(recovered.len(), rows.buffer_ref().len());
+        rows.owned(0)
+    }
+
+    assert_eq!(first::<NonNullable, SliceBuffer>(&[1]), Some(1));
+    let mask = Bitmap::from_parts(&[0x80][..], 1, 7);
+    let optional = Validity::from_parts(&[2][..], mask);
+    assert_eq!(first::<Nullable, SliceBuffer>(optional), Some(Some(2)));
 }
 
 type Pairs<B> = Validity<Flatten<Validity<<B as BufferStorage>::For<i32>, B>, 2>, B>;

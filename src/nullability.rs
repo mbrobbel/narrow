@@ -1,6 +1,11 @@
 //! Nullable and non-nullable data.
 
-use crate::{buffer::Buffer, collection::Collection, validity::Validity};
+use crate::{
+    buffer::{Buffer, BufferStorage},
+    collection::Collection,
+    length::Length,
+    validity::Validity,
+};
 
 /// Nullability trait for nullable and non-nullable type constructors.
 ///
@@ -36,12 +41,51 @@ pub trait Nullability: sealed::Sealed {
     /// Type constructor for nullable and non-nullable items.
     type Item<T>;
 
-    /// Constructor for nullable and non-nullable collections.
+    /// Values with optional validity, requiring only their length.
     ///
-    /// Generic over a collection `T` and a [`Buffer`].
-    type Collection<T: Collection, Storage: Buffer>: Collection<
-        Owned = Self::Item<<T as Collection>::Owned>,
-    >;
+    /// [`NonNullable`] stores `T` directly. [`Nullable`] stores
+    /// [`Validity<T, B>`](Validity) so the bitmap can use the same backend.
+    /// [`FixedSizePrimitive`](crate::layout::fixed_size_primitive::FixedSizePrimitive)
+    /// and [`Boolean`](crate::layout::boolean::Boolean) store this type.
+    /// Put bounds such as `Copy` and `Send` on `N::Storage<T, B>` or
+    /// directly on the layout. If a subtrait defines its own `Storage`,
+    /// qualify that type as `<N as MyTrait>::Storage`.
+    type Storage<T: Length, B: BufferStorage>: Length;
+
+    /// The same storage with row access.
+    ///
+    /// This form preserves the owned row type in generic readers. When
+    /// `N: Nullability` is generic, use [`From`] and [`Into`] to move
+    /// between `N::Collection` and `N::Storage`. The private `Same` bound
+    /// ensures the two names always refer to the same type.
+    ///
+    /// On a generic `N::Collection`, `.into()` can select the conversion
+    /// to `N::Storage` even when another destination is expected. Use an
+    /// explicit constructor such as `Box::new(values)` to box a collection.
+    /// Pass the value directly when both sides already use `N::Collection`.
+    ///
+    /// ```
+    /// use narrow::{
+    ///     buffer::Buffer, layout::fixed_size_primitive::FixedSizePrimitive,
+    ///     nullability::Nullability,
+    /// };
+    ///
+    /// fn wrap<N: Nullability, B: Buffer>(
+    ///     values: N::Collection<B::For<i32>, B>,
+    /// ) -> FixedSizePrimitive<i32, N, B> {
+    ///     FixedSizePrimitive::from_buffer(values.into())
+    /// }
+    ///
+    /// fn unwrap<N: Nullability, B: Buffer>(
+    ///     values: FixedSizePrimitive<i32, N, B>,
+    /// ) -> N::Collection<B::For<i32>, B> {
+    ///     values.into_buffer().into()
+    /// }
+    /// ```
+    type Collection<T: Collection, B: Buffer>: Collection<Owned = Self::Item<T::Owned>>
+        + From<Self::Storage<T, B>>
+        + Into<Self::Storage<T, B>>
+        + sealed::Same<Self::Storage<T, B>>;
 
     /// Maps an item using the provided function.
     ///
@@ -84,8 +128,24 @@ pub trait Nullability: sealed::Sealed {
     }
 }
 
-/// Private module for [`sealed::Sealed`] trait.
-mod sealed {
+pub(crate) mod sealed {
+    // Rust cannot express a conditional Collection bound on Storage<T, B>.
+    // Only identical types can satisfy this private bound.
+    pub trait Same<T> {
+        fn as_collection(values: &T) -> &Self;
+        fn as_collection_mut(values: &mut T) -> &mut Self;
+    }
+
+    impl<T> Same<T> for T {
+        fn as_collection(values: &T) -> &Self {
+            values
+        }
+
+        fn as_collection_mut(values: &mut T) -> &mut Self {
+            values
+        }
+    }
+
     /// Used to seal [`super::Nullability`].
     pub trait Sealed {}
 
@@ -98,6 +158,7 @@ mod sealed {
 ///
 /// Implements [`Nullability`] to provide:
 /// - `NonNullable::Item<T> = T`
+/// - `NonNullable::Storage<T, Buffer> = T`
 /// - `NonNullable::Collection<T, Buffer> = T`
 ///
 /// The identity constructor represents Arrow fields that need no validity
@@ -121,7 +182,8 @@ impl Nullability for NonNullable {
     type Item<T> = T;
 
     /// Non-nullable collections are just `T`.
-    type Collection<T: Collection, Storage: Buffer> = T;
+    type Storage<T: Length, B: BufferStorage> = T;
+    type Collection<T: Collection, B: Buffer> = Self::Storage<T, B>;
 
     fn map<T, U, F: FnOnce(T) -> U>(item: Self::Item<T>, f: F) -> Self::Item<U> {
         f(item)
@@ -135,6 +197,7 @@ impl Nullability for NonNullable {
 ///
 /// Implements [`Nullability`] to provide:
 /// - `Nullable::Item<T> = Option<T>`
+/// - `Nullable::Storage<T, Buffer> = Validity<T, Buffer>`
 /// - `Nullable::Collection<T, Buffer> = Validity<T, Buffer>`
 ///
 /// `Option` appears at the item boundary while [`Validity`] keeps Arrow's
@@ -159,7 +222,8 @@ impl Nullability for Nullable {
 
     /// Nullable collections are wrapped with optional validity bitmap
     /// storage.
-    type Collection<T: Collection, Storage: Buffer> = Validity<T, Storage>;
+    type Storage<T: Length, B: BufferStorage> = Validity<T, B>;
+    type Collection<T: Collection, B: Buffer> = Self::Storage<T, B>;
 
     fn map<T, U, F: FnOnce(T) -> U>(item: Self::Item<T>, f: F) -> Self::Item<U> {
         item.map(f)
