@@ -7,15 +7,28 @@ use cuda_host::{cuda_async::device_operation::DeviceOp, cuda_module};
 use narrow::{
     array::Array,
     bitmap::{Bitmap, BitmapError},
-    buffer::SliceBuffer,
+    buffer::{BufferStorage, SliceBuffer},
     collection::Collection,
-    layout::fixed_size_primitive::FixedSizePrimitive,
+    layout::{boolean::Boolean, fixed_size_primitive::FixedSizePrimitive},
     length::Length,
+    nullability::Nullable,
     validity::Validity,
 };
-use narrow_cuda::{CudaDeviceBuffer, Values, ValuesErrorKind};
+use narrow_cuda::{CudaDeviceBuffer, DeviceAllocation, Values, ValuesErrorKind};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn flags<B: BufferStorage>(
+    bytes: B::For<u8>,
+    mask: B::For<u8>,
+    rows: usize,
+    value_offset: usize,
+    validity_offset: usize,
+) -> Boolean<Nullable, B> {
+    let values = Bitmap::<B>::from_parts(bytes, rows, value_offset);
+    let validity = Bitmap::<B>::from_parts(mask, rows, validity_offset);
+    Boolean::from_buffer(Validity::from_parts(values, validity))
+}
 
 #[cuda_module]
 mod kernels {
@@ -55,6 +68,100 @@ mod kernels {
             };
         }
     }
+
+    #[kernel]
+    #[launch_bounds(32)]
+    #[launch_contract(
+        domain = 1,
+        block = (32, 1, 1),
+        requires = (value_offset + n <= bytes.len() * 8, validity_offset + n <= mask.len() * 8)
+    )]
+    pub fn packed(
+        bytes: &[u8],
+        mask: &[u8],
+        n: usize,
+        value_offset: usize,
+        validity_offset: usize,
+        mut out: DisjointSlice<i32>,
+    ) {
+        let lane = thread::index_1d();
+        let i = lane.get();
+        let rows = flags::<SliceBuffer>(bytes, mask, n, value_offset, validity_offset);
+        if let Some(dst) = out.get_mut(lane) {
+            *dst = match rows.view(i) {
+                Some(Some(true)) => 1,
+                Some(Some(false)) => 0,
+                Some(None) => -1,
+                None => -2,
+            };
+        }
+    }
+}
+
+#[test]
+fn packed_booleans_share_a_layout_on_host_and_device() -> TestResult {
+    let context = CudaContext::new(0)?;
+    let stream = context.new_stream()?;
+    // SAFETY: The embedded bundle is compiled from the kernels module above.
+    let module = unsafe { kernels::load(&context)? };
+    let packed = module.prepare_packed(LaunchConfig1D::new(1, 32, 0))?;
+    let bytes = [0x80_u8, 0x04];
+    let bits = [0b1010_u8];
+    let cpu = flags::<SliceBuffer>(&bytes, &bits, 3, 7, 1);
+    assert_eq!(
+        cpu.iter_views().collect::<Vec<_>>(),
+        [Some(true), None, Some(false)]
+    );
+
+    let values = DeviceBuffer::from_host(&stream, &bytes)?;
+    let mask = DeviceBuffer::from_host(&stream, &bits)?;
+    let rows = flags::<CudaDeviceBuffer>(
+        DeviceAllocation::from_device_buffer(values),
+        DeviceAllocation::from_device_buffer(mask),
+        cpu.len(),
+        7,
+        1,
+    );
+    let (values, mask) = rows.as_buffer().as_parts();
+    let mask = mask.unwrap();
+    let mut out = DeviceBuffer::zeroed(&stream, rows.len() + 1)?;
+    module
+        .packed_async(
+            &packed,
+            values.as_buffer().as_device_buffer(),
+            mask.as_buffer().as_device_buffer(),
+            rows.len(),
+            values.bit_offset(),
+            mask.bit_offset(),
+            &mut out,
+        )?
+        .sync_on(&stream)?;
+    assert_eq!(out.to_host_vec(&stream)?, [1, -1, 0, -2]);
+    Ok(())
+}
+
+#[test]
+fn invalid_bitmap_can_reuse_the_same_device_allocation() -> TestResult {
+    let context = CudaContext::new(0)?;
+    let stream = context.new_stream()?;
+    let bytes = DeviceBuffer::from_host(&stream, &[0x80_u8])?;
+    let id = bytes.storage().allocation_id();
+    let bytes = DeviceAllocation::from_device_buffer(bytes);
+    type Bits = Bitmap<CudaDeviceBuffer>;
+    let error = Bits::try_from_parts_recover(bytes, 2, 7)
+        .err()
+        .expect("only one bit remains");
+    let (bytes, len, offset) = error.into_parts();
+    assert_eq!((len, offset), (2, 7));
+    let mask = Bits::try_from_parts_recover(bytes, len, 6)?;
+    assert_eq!(
+        mask.as_buffer()
+            .as_device_buffer()
+            .storage()
+            .allocation_id(),
+        id
+    );
+    Ok(())
 }
 
 #[test]
@@ -65,6 +172,8 @@ fn wraps_and_recovers_the_same_allocation() -> TestResult {
     let id = buffer.storage().allocation_id();
     let mut array = Array::<_, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(buffer));
     assert_eq!(array.len(), 2);
+    let raw = array.as_buffer().as_layout().as_buffer();
+    assert_eq!(raw.as_device_buffer().storage().allocation_id(), id);
     array
         .as_buffer_mut()
         .as_device_buffer_mut()
@@ -96,8 +205,11 @@ fn reuses_device_output_with_a_separate_validity_bitmap() -> TestResult {
             intermediate,
         )
         .then(|(_, values)| {
+            let column = Values::try_from_parts(values, bits, 7).expect("valid kernel output");
+            let (values, bitmap) = column.into_parts();
+            let (bits, offset) = bitmap.expect("explicit bitmap");
             module
-                .masked_async_owned(&masked, values, bits, 7, output)
+                .masked_async_owned(&masked, values, bits, offset, output)
                 .expect("three validity bits fit across the two bytes at offset seven")
         })
         .sync_on(&stream)?;
@@ -128,6 +240,10 @@ fn nullable_values_keep_their_bitmap_and_offset() -> TestResult {
         assert_eq!(input.len(), rows);
 
         let column = input.as_buffer();
+        let layout = column.as_layout();
+        let (data, mask) = layout.as_buffer().as_parts();
+        assert_eq!(data.as_device_buffer().storage().allocation_id(), value_id);
+        assert_eq!(mask.unwrap().bit_offset(), offset);
         let (bits, start) = column.validity().unwrap();
         let mut output = DeviceBuffer::zeroed(&stream, input.len() + 1)?;
         module
@@ -153,6 +269,15 @@ fn all_valid_needs_no_bitmap() -> TestResult {
     let input = Array::<_, CudaDeviceBuffer>::from_buffer(Values::from_values(values));
     assert_eq!(input.len(), 2);
     assert!(input.as_buffer().validity().is_none());
+    assert!(
+        input
+            .as_buffer()
+            .as_layout()
+            .as_buffer()
+            .as_parts()
+            .1
+            .is_none()
+    );
     let (values, validity) = input.into_buffer().into_parts();
     assert!(validity.is_none());
     assert_eq!(values.storage().allocation_id(), id);
@@ -245,13 +370,17 @@ fn buffers_must_share_a_cuda_context() -> TestResult {
     for rows in [0, 3] {
         let values = DeviceBuffer::<i32>::zeroed(&stream, rows)?;
         let bits = DeviceBuffer::zeroed(&other_stream, 1)?;
-        let column = Values::try_from_parts(values, bits, 0);
+        let value_id = values.storage().allocation_id();
+        let bitmap_id = bits.storage().allocation_id();
+        let column = Values::try_from_parts(values, bits, 5);
         let failure = column.err().expect("two contexts");
         assert_eq!(failure.kind(), ValuesErrorKind::ContextMismatch);
         let (values, bits, offset) = failure.into_parts();
         assert_eq!(values.context(), &primary);
         assert_eq!(bits.context(), &secondary);
-        assert_eq!(offset, 0);
+        assert_eq!(values.storage().allocation_id(), value_id);
+        assert_eq!(bits.storage().allocation_id(), bitmap_id);
+        assert_eq!(offset, 5);
     }
     Ok(())
 }

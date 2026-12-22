@@ -1,5 +1,8 @@
 //! Store a Narrow array in existing CUDA device buffers.
 //!
+//! [`DeviceAllocation`] wraps one buffer. [`Values`] groups the buffers of a
+//! numeric array in a [`FixedSizePrimitive`] and checks their CUDA context.
+//!
 //! Wrap the buffers on the host and pass them to a cuda-oxide launcher.
 //! Inside the kernel, borrow the incoming slices as an [`Array`](narrow::array::Array)
 //! with [`SliceBuffer`](narrow::buffer::SliceBuffer) storage.
@@ -21,8 +24,14 @@ use std::fmt;
 
 use cuda_core::{DeviceBuffer, DeviceCopy};
 use narrow::{
-    array::ArrayStorage, bitmap::BitmapError, fixed_size::FixedSize, layout::ArrayItem,
-    length::Length, nullability::Nullability,
+    array::ArrayStorage,
+    bitmap::{Bitmap, BitmapError},
+    buffer::BufferStorage,
+    fixed_size::FixedSize,
+    layout::{ArrayItem, fixed_size_primitive::FixedSizePrimitive},
+    length::Length,
+    nullability::Nullability,
+    validity::Validity,
 };
 
 /// Device storage for numeric arrays with optional validity.
@@ -40,7 +49,49 @@ use narrow::{
 /// ```
 pub enum CudaDeviceBuffer {}
 
-/// One device element per row. Wrapping a buffer moves the handle without copying data.
+impl BufferStorage for CudaDeviceBuffer {
+    type For<T: FixedSize> = DeviceAllocation<T>;
+}
+
+/// One CUDA allocation for a Narrow buffer, including packed bitmap bytes.
+///
+/// The host can inspect its length without borrowing device memory as a slice.
+/// When assembling multiple allocations directly, the caller is responsible
+/// for choosing a common context. [`Values`] checks this for numeric arrays.
+pub struct DeviceAllocation<T>(DeviceBuffer<T>);
+
+impl<T> DeviceAllocation<T> {
+    /// Wraps an existing allocation without transferring any data.
+    #[must_use]
+    pub fn from_device_buffer(buffer: DeviceBuffer<T>) -> Self {
+        Self(buffer)
+    }
+
+    /// Borrows the allocation for a launch.
+    #[must_use]
+    pub fn as_device_buffer(&self) -> &DeviceBuffer<T> {
+        &self.0
+    }
+
+    /// Borrows the allocation exclusively for an output parameter.
+    pub fn as_device_buffer_mut(&mut self) -> &mut DeviceBuffer<T> {
+        &mut self.0
+    }
+
+    /// Returns the original buffer without copying its contents.
+    #[must_use]
+    pub fn into_device_buffer(self) -> DeviceBuffer<T> {
+        self.0
+    }
+}
+
+impl<T> Length for DeviceAllocation<T> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// A [`FixedSizePrimitive`] whose buffers share a CUDA context.
 ///
 /// `Values<Option<T>>` stores a `DeviceBuffer<T>` and an optional validity bitmap.
 /// An omitted bitmap means every row is valid. Borrow the buffers for a
@@ -55,11 +106,27 @@ pub enum CudaDeviceBuffer {}
 /// }
 /// ```
 pub struct Values<T: ArrayItem<Base: FixedSize + DeviceCopy>> {
-    values: DeviceBuffer<T::Base>,
-    validity: <T::Nulls as Nullability>::Validity<(DeviceBuffer<u8>, usize)>,
+    layout: FixedSizePrimitive<T::Base, T::Nulls, CudaDeviceBuffer>,
 }
 
 impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Values<T> {
+    /// Borrows the physical Narrow layout for operations on buffer metadata.
+    ///
+    /// The borrow is shared so callers cannot replace one of the checked
+    /// buffers independently of the other.
+    ///
+    /// ```compile_fail,E0596
+    /// use narrow_cuda::Values;
+    ///
+    /// fn replace(values: &mut Values<Option<i32>>) {
+    ///     values.as_layout().as_buffer_mut();
+    /// }
+    /// ```
+    #[must_use]
+    pub fn as_layout(&self) -> &FixedSizePrimitive<T::Base, T::Nulls, CudaDeviceBuffer> {
+        &self.layout
+    }
+
     /// Borrows the values buffer for an input parameter.
     ///
     /// In generic code, `T: FixedSize + DeviceCopy` supports both `T` and
@@ -74,7 +141,7 @@ impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Values<T> {
     /// ```
     /// use cuda_core::{DeviceBuffer, DeviceCopy};
     /// use narrow::{array::Array, fixed_size::FixedSize, layout::ArrayItem};
-    /// use narrow_cuda::CudaDeviceBuffer;
+    /// use narrow_cuda::{CudaDeviceBuffer, Values};
     ///
     /// fn buffer<I: ArrayItem<Base: FixedSize + DeviceCopy>>(
     ///     column: &Array<I, CudaDeviceBuffer>,
@@ -89,10 +156,18 @@ impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Values<T> {
     ///     let _: &DeviceBuffer<T> = buffer(required);
     ///     let _: &DeviceBuffer<T> = buffer(nullable);
     /// }
+    ///
+    /// fn wrap<T: FixedSize + DeviceCopy>(a: DeviceBuffer<T>, b: DeviceBuffer<T>) {
+    ///     let required = Array::<_, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(a));
+    ///     let nullable = Array::<_, CudaDeviceBuffer>::from_buffer(Values::from_values(b));
+    ///     inputs(&required, &nullable);
+    /// }
     /// ```
     #[must_use]
     pub fn as_device_buffer(&self) -> &DeviceBuffer<T::Base> {
-        &self.values
+        let (DeviceAllocation(values), _) =
+            T::Nulls::as_parts::<_, CudaDeviceBuffer>(self.layout.as_buffer());
+        values
     }
 }
 
@@ -101,20 +176,19 @@ impl<T: FixedSize + DeviceCopy> Values<T> {
     #[must_use]
     pub fn from_device_buffer(buffer: DeviceBuffer<T>) -> Self {
         Self {
-            values: buffer,
-            validity: (),
+            layout: FixedSizePrimitive::from_buffer(DeviceAllocation(buffer)),
         }
     }
 
     /// Borrows the buffer exclusively for an output parameter.
     pub fn as_device_buffer_mut(&mut self) -> &mut DeviceBuffer<T> {
-        &mut self.values
+        self.layout.as_buffer_mut().as_device_buffer_mut()
     }
 
     /// Returns the original buffer without copying its contents.
     #[must_use]
     pub fn into_device_buffer(self) -> DeviceBuffer<T> {
-        self.values
+        self.layout.into_buffer().into_device_buffer()
     }
 }
 
@@ -134,6 +208,19 @@ pub struct ValuesError<T> {
 }
 
 impl<T> ValuesError<T> {
+    #[cold]
+    fn new(
+        kind: ValuesErrorKind,
+        values: DeviceBuffer<T>,
+        bits: DeviceBuffer<u8>,
+        offset: usize,
+    ) -> Self {
+        Self {
+            kind,
+            parts: Box::new((values, bits, offset)),
+        }
+    }
+
     /// Returns the reason construction failed.
     #[must_use]
     pub fn kind(&self) -> ValuesErrorKind {
@@ -171,8 +258,9 @@ impl<T: FixedSize + DeviceCopy> Values<Option<T>> {
     #[must_use]
     pub fn from_values(values: DeviceBuffer<T>) -> Self {
         Self {
-            values,
-            validity: None,
+            layout: FixedSizePrimitive::from_buffer(Validity::from_collection(DeviceAllocation(
+                values,
+            ))),
         }
     }
 
@@ -186,13 +274,13 @@ impl<T: FixedSize + DeviceCopy> Values<Option<T>> {
     /// Recover the inputs with [`ValuesError::into_parts`] to correct the error and retry.
     ///
     /// ```
-    /// use cuda_core::DeviceBuffer;
-    /// use narrow::array::Array;
+    /// use cuda_core::{DeviceBuffer, DeviceCopy};
+    /// use narrow::{array::Array, fixed_size::FixedSize};
     /// use narrow_cuda::{CudaDeviceBuffer, Values, ValuesError};
     ///
-    /// fn wrap(values: DeviceBuffer<i32>, bits: DeviceBuffer<u8>, offset: usize)
-    ///     -> Result<Array<Option<i32>, CudaDeviceBuffer>, ValuesError<i32>>
-    /// {
+    /// fn wrap<T: FixedSize + DeviceCopy>(
+    ///     values: DeviceBuffer<T>, bits: DeviceBuffer<u8>, offset: usize,
+    /// ) -> Result<Array<Option<T>, CudaDeviceBuffer>, ValuesError<T>> {
     ///     let column = Values::try_from_parts(values, bits, offset)?;
     ///     let array = Array::<_, CudaDeviceBuffer>::from_buffer(column);
     ///     Ok(array)
@@ -203,47 +291,55 @@ impl<T: FixedSize + DeviceCopy> Values<Option<T>> {
         bits: DeviceBuffer<u8>,
         offset: usize,
     ) -> Result<Self, ValuesError<T>> {
-        let rows = values.len();
-        let bytes = bits.len();
-        let kind = if values.context() != bits.context() {
-            ValuesErrorKind::ContextMismatch
-        } else if offset
-            .checked_add(rows)
-            .is_none_or(|end| end > bytes.saturating_mul(8))
-        {
-            ValuesErrorKind::InvalidBitmap(BitmapError::OutOfBounds {
-                offset,
-                bits: rows,
-                bytes,
-            })
-        } else {
-            return Ok(Self {
+        if values.context() != bits.context() {
+            return Err(ValuesError::new(
+                ValuesErrorKind::ContextMismatch,
                 values,
-                validity: Some((bits, offset)),
-            });
-        };
-        Err(ValuesError {
-            kind,
-            parts: Box::new((values, bits, offset)),
-        })
+                bits,
+                offset,
+            ));
+        }
+        match Bitmap::<CudaDeviceBuffer>::try_from_parts_recover(
+            DeviceAllocation(bits),
+            values.len(),
+            offset,
+        ) {
+            Ok(mask) => Ok(Self {
+                layout: FixedSizePrimitive::from_buffer(Validity::from_parts(
+                    DeviceAllocation(values),
+                    mask,
+                )),
+            }),
+            Err(error) => {
+                let kind = ValuesErrorKind::InvalidBitmap(error.kind());
+                let (DeviceAllocation(bytes), _, _) = error.into_parts();
+                Err(ValuesError::new(kind, values, bytes, offset))
+            }
+        }
     }
 
     /// Borrows the validity bitmap and its bit offset when present.
     #[must_use]
     pub fn validity(&self) -> Option<(&DeviceBuffer<u8>, usize)> {
-        self.validity.as_ref().map(|(bits, offset)| (bits, *offset))
+        let (_, bitmap) = self.layout.as_buffer().as_parts();
+        bitmap.map(|bits| (bits.as_buffer().as_device_buffer(), bits.bit_offset()))
     }
 
     /// Returns the values and the optional bitmap with its bit offset.
     #[must_use]
     pub fn into_parts(self) -> (DeviceBuffer<T>, Option<(DeviceBuffer<u8>, usize)>) {
-        (self.values, self.validity)
+        let (values, bitmap) = self.layout.into_buffer().into_parts();
+        let validity = bitmap.map(|bits| {
+            let (bytes, _, offset) = bits.into_parts();
+            (bytes.into_device_buffer(), offset)
+        });
+        (values.into_device_buffer(), validity)
     }
 }
 
 impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Length for Values<T> {
     fn len(&self) -> usize {
-        self.values.len()
+        self.as_device_buffer().len()
     }
 }
 

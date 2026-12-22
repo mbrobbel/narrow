@@ -63,6 +63,39 @@ For an all-valid column, `Values::from_values(values)` omits the bitmap.
 `validity()` then returns `None` and the application can pass just the
 values to a kernel such as `double`.
 
+## Sharing layout code
+
+`column.as_layout()` borrows the underlying Narrow `FixedSizePrimitive`.
+Code that only needs the buffer handles, length or bit offset can work
+with any `BufferStorage`, including device memory.
+
+```rust
+use narrow::{
+    buffer::BufferStorage, layout::fixed_size_primitive::FixedSizePrimitive,
+    nullability::Nullable,
+};
+
+fn validity_offset<B: BufferStorage>(
+    rows: &FixedSizePrimitive<i32, Nullable, B>,
+) -> Option<usize> {
+    let (_, bitmap) = rows.as_buffer().as_parts();
+    bitmap.map(|bits| bits.bit_offset())
+}
+
+let (bits, offset) = validity.expect("explicit bitmap");
+let column = Values::try_from_parts(values, bits, offset)?;
+assert_eq!(validity_offset(column.as_layout()), Some(7));
+```
+
+For a single physical buffer, wrap a `DeviceBuffer<T>` in
+`DeviceAllocation<T>`. The [packed Boolean example](tests/gpu.rs) uses
+one function to build a `Boolean<Nullable, B>` from two bitmaps on the
+CPU, on the host with CUDA allocations, and inside a kernel with slices.
+When assembling layouts directly, choose buffers from the same CUDA
+context and use `Bitmap::try_from_parts_recover` to retain the allocation
+on a bad range. The typed numeric `Values` constructor checks the context
+and returns both buffers on failure.
+
 ## In the kernel
 
 cuda-oxide passes the input buffer as a slice. Borrow that slice as a
@@ -88,9 +121,10 @@ submitting work.
 
 ## Supported types
 
-`CudaDeviceBuffer` stores numeric primitives and their nullable variants. The host can
-wrap `i128` and `u128` buffers, but the pinned compiler cannot yet generate
-device code for the `Option<T>` returned by `view` on those two types.
+`Array<I, CudaDeviceBuffer>` supports numeric primitives and their nullable
+variants. The host can wrap `i128` and `u128` buffers, but the pinned
+compiler cannot yet generate device code for the `Option<T>` returned by
+`view` on those two types.
 
 ## Build and test
 

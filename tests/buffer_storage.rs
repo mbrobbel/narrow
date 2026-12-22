@@ -68,6 +68,18 @@ fn bitmap_recovers_opaque_buffer_before_retry() {
     assert_eq!(mask.as_buffer().0.as_ptr(), ptr);
 }
 
+#[test]
+fn required_and_implicit_validity_borrow_the_same_values() {
+    let values = Allocation(Box::new([1_i32]));
+    let (required, mask) = NonNullable::as_parts::<_, Opaque>(&values);
+    assert!(mask.is_none());
+    let ptr = required.0.as_ptr();
+    let rows = Validity::<_, Opaque>::from_collection(values);
+    let (optional, bits) = Nullable::as_parts::<_, Opaque>(&rows);
+    assert!(bits.is_none());
+    assert_eq!(optional.0.as_ptr(), ptr);
+}
+
 fn flags<B: BufferStorage>(values: B::For<u8>, bits: B::For<u8>) -> Boolean<Nullable, B> {
     let values = Boolean::<NonNullable, B>::from_buffer(Bitmap::from_parts(values, 3, 7));
     let mask = Bitmap::from_parts(bits, values.len(), 1);
@@ -81,9 +93,11 @@ fn boolean_storage_preserves_independent_bit_offsets() {
     let ptrs = (values.0.as_ptr(), bits.0.as_ptr());
     let stored = flags::<Opaque>(values, bits);
     assert_eq!(stored.len(), 3);
-    let (values, mask) = stored.as_buffer().as_parts();
+    let (values, mask) = Nullable::as_parts::<_, Opaque>(stored.as_buffer());
+    let mask = mask.unwrap();
     assert_eq!(values.bit_offset(), 7);
-    assert_eq!(mask.unwrap().bit_offset(), 1);
+    assert_eq!(mask.bit_offset(), 1);
+    assert_eq!(mask.as_buffer().0.as_ptr(), ptrs.1);
 
     let (values, mask) = stored.into_buffer().into_parts();
     let (values, _, _) = values.into_parts();

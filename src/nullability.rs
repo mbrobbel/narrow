@@ -1,6 +1,7 @@
 //! Nullable and non-nullable data.
 
 use crate::{
+    bitmap::Bitmap,
     buffer::{Buffer, BufferStorage},
     collection::Collection,
     length::Length,
@@ -41,20 +42,6 @@ pub trait Nullability: sealed::Sealed {
     /// Type constructor for nullable and non-nullable items.
     type Item<T>;
 
-    /// Storage for a validity bitmap of type `B`.
-    ///
-    /// Required columns need no bitmap. Nullable columns can omit it when
-    /// every row is valid.
-    ///
-    /// ```
-    /// use narrow::nullability::{NonNullable, Nullability, Nullable};
-    ///
-    /// let _: <NonNullable as Nullability>::Validity<&[u8]> = ();
-    /// let _: <Nullable as Nullability>::Validity<&[u8]> = None;
-    /// let _: <Nullable as Nullability>::Validity<&[u8]> = Some(&[0b101]);
-    /// ```
-    type Validity<B>;
-
     /// Values with optional validity, requiring only their length.
     ///
     /// [`NonNullable`] stores `T` directly. [`Nullable`] stores
@@ -65,6 +52,27 @@ pub trait Nullability: sealed::Sealed {
     /// directly on the layout. If a subtrait defines its own `Storage`,
     /// qualify that type as `<N as MyTrait>::Storage`.
     type Storage<T: Length, B: BufferStorage>: Length;
+
+    /// Borrows the values and any explicit validity bitmap without reading rows.
+    ///
+    /// Required columns and all-valid columns with an omitted bitmap both
+    /// return `None`. [`Self::NULLABLE`] distinguishes the two.
+    ///
+    /// ```
+    /// use narrow::{
+    ///     bitmap::Bitmap, buffer::BufferStorage, fixed_size::FixedSize,
+    ///     layout::fixed_size_primitive::FixedSizePrimitive, nullability::Nullability,
+    /// };
+    ///
+    /// fn parts<T: FixedSize, N: Nullability, B: BufferStorage>(
+    ///     rows: &FixedSizePrimitive<T, N, B>,
+    /// ) -> (&B::For<T>, Option<&Bitmap<B>>) {
+    ///     N::as_parts::<B::For<T>, B>(rows.as_buffer())
+    /// }
+    /// ```
+    fn as_parts<T: Length, B: BufferStorage>(
+        storage: &Self::Storage<T, B>,
+    ) -> (&T, Option<&Bitmap<B>>);
 
     /// The same storage with row access.
     ///
@@ -195,11 +203,15 @@ impl Nullability for NonNullable {
     /// Non-nullable items are just `T`.
     type Item<T> = T;
 
-    type Validity<B> = ();
-
     /// Non-nullable collections are just `T`.
     type Storage<T: Length, B: BufferStorage> = T;
     type Collection<T: Collection, B: Buffer> = Self::Storage<T, B>;
+
+    fn as_parts<T: Length, B: BufferStorage>(
+        storage: &Self::Storage<T, B>,
+    ) -> (&T, Option<&Bitmap<B>>) {
+        (storage, None)
+    }
 
     fn map<T, U, F: FnOnce(T) -> U>(item: Self::Item<T>, f: F) -> Self::Item<U> {
         f(item)
@@ -236,12 +248,16 @@ impl Nullability for Nullable {
     /// Nullable items are wrapped in an [`Option`].
     type Item<T> = Option<T>;
 
-    type Validity<B> = Option<B>;
-
     /// Nullable collections are wrapped with optional validity bitmap
     /// storage.
     type Storage<T: Length, B: BufferStorage> = Validity<T, B>;
     type Collection<T: Collection, B: Buffer> = Self::Storage<T, B>;
+
+    fn as_parts<T: Length, B: BufferStorage>(
+        storage: &Self::Storage<T, B>,
+    ) -> (&T, Option<&Bitmap<B>>) {
+        storage.as_parts()
+    }
 
     fn map<T, U, F: FnOnce(T) -> U>(item: Self::Item<T>, f: F) -> Self::Item<U> {
         item.map(f)
