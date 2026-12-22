@@ -6,15 +6,15 @@ kernel. The application controls transfers, streams and synchronization.
 
 ## On the host
 
-`Array<i32, Cuda>` owns a `DeviceBuffer<i32>` and exposes its length in rows.
-Wrapping and unwrapping move the handle without copying data.
+`Array<i32, CudaDeviceBuffer>` owns a `DeviceBuffer<i32>` and exposes its
+length in rows. Wrapping and unwrapping move the handle without copying data.
 
 ```rust
 use cuda_host::cuda_async::device_operation::DeviceOp;
 use narrow::array::Array;
-use narrow_cuda::{Cuda, Values};
+use narrow_cuda::{CudaDeviceBuffer, Values};
 
-let input = Array::<i32, Cuda>::from_buffer(Values::from_device_buffer(buffer));
+let input = Array::<i32, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(buffer));
 module
     .double_async(&prepared, input.as_buffer().as_device_buffer(), &mut output)
     .sync_on(&stream)?;
@@ -52,9 +52,9 @@ the bitmap's capacity before submitting work.
 
 ## Supported types
 
-`Cuda` stores non-nullable numeric primitives. The host can wrap `i128` and
-`u128` buffers, but the pinned compiler cannot yet generate device code for
-the `Option<T>` returned by `view` on those two types.
+`CudaDeviceBuffer` stores non-nullable numeric primitives. The host can wrap
+`i128` and `u128` buffers, but the pinned compiler cannot yet generate device
+code for the `Option<T>` returned by `view` on those two types.
 
 ## Build and test
 
