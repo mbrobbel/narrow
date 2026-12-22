@@ -8,7 +8,7 @@ use core::{
 
 use crate::{
     bitmap::{Bitmap, BitmapBuilder, ValidityBitmap},
-    buffer::{Buffer, VecBuffer},
+    buffer::{Buffer, BufferStorage, VecBuffer},
     collection::{
         ChildRef, Collection, CollectionAlloc, CollectionAllocIn, CollectionRealloc,
         IndexedOwnedRange, TryReserveError,
@@ -20,10 +20,11 @@ use crate::{
 
 /// Nullable data with an optional validity bitmap.
 ///
-/// Stores a [`Collection`] `T` and an optional validity [`Bitmap`]. An omitted
-/// bitmap means every item in the collection is valid.
+/// Construction checks that the values and the optional [`Bitmap`] have the
+/// same [`Length`]. An omitted bitmap means every item is valid. Reading
+/// rows requires a [`Collection`] of values and readable [`Buffer`] storage
+/// for the bitmap.
 ///
-/// `Storage` is the [`Buffer`] of the [`Bitmap`].
 /// A panicking extension leaves committed chunks visible. The next extension
 /// discards any uncommitted suffix.
 ///
@@ -45,7 +46,25 @@ use crate::{
 /// assert_eq!(values.owned(0), Some(Some(1)));
 /// assert_eq!(values.owned(1), Some(None));
 /// ```
-pub struct Validity<T: Collection, Storage: Buffer = VecBuffer> {
+///
+/// Row access requires both readable values and a readable bitmap.
+///
+/// ```compile_fail,E0277
+/// use narrow::{collection::Collection, length::Length, validity::Validity};
+///
+/// fn read<T: Length>(values: &Validity<T>) {
+///     let _ = Collection::view(values, 0);
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use narrow::{buffer::BufferStorage, collection::Collection, validity::Validity};
+///
+/// fn read<B: BufferStorage>(values: &Validity<Vec<i32>, B>) {
+///     let _ = Collection::view(values, 0);
+/// }
+/// ```
+pub struct Validity<T: Length, Storage: BufferStorage = VecBuffer> {
     /// Collection that may contain null elements.
     collection: T,
 
@@ -91,7 +110,7 @@ impl fmt::Display for ValidityError {
 
 impl core::error::Error for ValidityError {}
 
-impl<T: Collection, Storage: Buffer> Validity<T, Storage> {
+impl<T: Length, Storage: BufferStorage> Validity<T, Storage> {
     /// Constructs a [`Validity`] from a `collection` and its validity `bitmap`.
     ///
     /// # Errors
@@ -155,6 +174,17 @@ impl<T: Collection, Storage: Buffer> Validity<T, Storage> {
         }
     }
 
+    /// Borrows the values and the optional validity bitmap.
+    ///
+    /// The bitmap is [`None`] when all items are implicitly valid. After
+    /// an interrupted extension the values can have an uncommitted suffix.
+    /// If an extension trait also defines `as_parts`, call its method with
+    /// qualified syntax such as `MyTrait::as_parts(&values)`.
+    #[must_use]
+    pub fn as_parts(&self) -> (&T, Option<&Bitmap<Storage>>) {
+        (&self.collection, self.bitmap.as_ref())
+    }
+
     /// Returns the collection and optional validity bitmap of this
     /// [`Validity`].
     ///
@@ -200,23 +230,23 @@ impl<T: Collection, Storage: Buffer> Validity<T, Storage> {
     }
 }
 
-impl<T: Collection, Storage: Buffer> ChildRef for Validity<T, Storage> {
+impl<T: Collection, Storage: BufferStorage> ChildRef for Validity<T, Storage> {
     type Child = T;
 
     fn child_ref(&self) -> &Self::Child {
-        &self.collection
+        self.as_parts().0
     }
 }
 
-impl<T: Collection, Storage: Buffer> ValidityBitmap for Validity<T, Storage> {
+impl<T: Length, Storage: Buffer> ValidityBitmap for Validity<T, Storage> {
     type Storage = Storage;
 
     fn bitmap_ref(&self) -> Option<&Bitmap<Self::Storage>> {
-        self.bitmap.as_ref()
+        self.as_parts().1
     }
 }
 
-impl<T: Collection + Debug, Storage: Buffer> Debug for Validity<T, Storage>
+impl<T: Length + Debug, Storage: BufferStorage> Debug for Validity<T, Storage>
 where
     Bitmap<Storage>: Debug,
 {
@@ -228,10 +258,12 @@ where
     }
 }
 
-impl<T: Collection + Copy, Storage: Buffer> Copy for Validity<T, Storage> where Bitmap<Storage>: Copy
-{}
+impl<T: Length + Copy, Storage: BufferStorage> Copy for Validity<T, Storage> where
+    Bitmap<Storage>: Copy
+{
+}
 
-impl<T: Collection + Clone, Storage: Buffer> Clone for Validity<T, Storage>
+impl<T: Length + Clone, Storage: BufferStorage> Clone for Validity<T, Storage>
 where
     Bitmap<Storage>: Clone,
 {
@@ -243,7 +275,7 @@ where
     }
 }
 
-impl<T: Default + Collection, Storage: Buffer> Default for Validity<T, Storage> {
+impl<T: Default + Length, Storage: BufferStorage> Default for Validity<T, Storage> {
     fn default() -> Self {
         Self {
             collection: Default::default(),
@@ -269,7 +301,7 @@ impl<'collection, T: AsView<'collection>> AsView<'collection> for Option<T> {
     }
 }
 
-impl<T: Collection, Storage: Buffer> Length for Validity<T, Storage> {
+impl<T: Length, Storage: BufferStorage> Length for Validity<T, Storage> {
     fn len(&self) -> usize {
         self.bitmap
             .as_ref()

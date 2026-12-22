@@ -13,7 +13,7 @@ use narrow::{
     length::Length,
     validity::Validity,
 };
-use narrow_cuda::{Cuda, Values, ValuesErrorKind};
+use narrow_cuda::{CudaDeviceBuffer, Values, ValuesErrorKind};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -63,7 +63,7 @@ fn wraps_and_recovers_the_same_allocation() -> TestResult {
     let stream = context.new_stream()?;
     let buffer = DeviceBuffer::from_host(&stream, &[3_i64, 5])?;
     let id = buffer.storage().allocation_id();
-    let mut array = Array::<_, Cuda>::from_buffer(Values::from_device_buffer(buffer));
+    let mut array = Array::<_, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(buffer));
     assert_eq!(array.len(), 2);
     array
         .as_buffer_mut()
@@ -86,7 +86,7 @@ fn reuses_device_output_with_a_separate_validity_bitmap() -> TestResult {
 
     let input = DeviceBuffer::from_host(&stream, &[3_i32, 5, 7])?;
     let bits = DeviceBuffer::from_host(&stream, &[0b1000_0000_u8, 0b0000_0010])?;
-    let input = Array::<i32, Cuda>::from_buffer(Values::from_device_buffer(input));
+    let input = Array::<i32, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(input));
     let intermediate = DeviceBuffer::zeroed(&stream, input.len())?;
     let output = DeviceBuffer::zeroed(&stream, input.len() + 1)?;
     let (_, _, output) = module
@@ -122,8 +122,9 @@ fn nullable_values_keep_their_bitmap_and_offset() -> TestResult {
         let bits = DeviceBuffer::from_host(&stream, bitmap)?;
         let value_id = values.storage().allocation_id();
         let bitmap_id = bits.storage().allocation_id();
-        let input =
-            Array::<Option<i32>, Cuda>::from_buffer(Values::try_from_parts(values, bits, offset)?);
+        let input = Array::<Option<i32>, CudaDeviceBuffer>::from_buffer(Values::try_from_parts(
+            values, bits, offset,
+        )?);
         assert_eq!(input.len(), rows);
 
         let column = input.as_buffer();
@@ -149,7 +150,7 @@ fn all_valid_needs_no_bitmap() -> TestResult {
     let stream = context.new_stream()?;
     let values = DeviceBuffer::from_host(&stream, &[3_i64, 5])?;
     let id = values.storage().allocation_id();
-    let input = Array::<_, Cuda>::from_buffer(Values::from_values(values));
+    let input = Array::<_, CudaDeviceBuffer>::from_buffer(Values::from_values(values));
     assert_eq!(input.len(), 2);
     assert!(input.as_buffer().validity().is_none());
     let (values, validity) = input.into_buffer().into_parts();
@@ -262,9 +263,9 @@ fn rejects_a_short_bitmap_before_launch() -> TestResult {
     // SAFETY: The embedded bundle is compiled from the kernels module above.
     let module = unsafe { kernels::load(&context)? };
     let masked = module.prepare_masked(LaunchConfig1D::new(1, 32, 0))?;
-    let input = Array::<i32, Cuda>::from_buffer(Values::from_device_buffer(DeviceBuffer::zeroed(
-        &stream, 3,
-    )?));
+    let input = Array::<i32, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(
+        DeviceBuffer::zeroed(&stream, 3)?,
+    ));
     let bits = DeviceBuffer::zeroed(&stream, 1)?;
     let mut output = DeviceBuffer::zeroed(&stream, input.len())?;
     for offset in [6, usize::MAX] {

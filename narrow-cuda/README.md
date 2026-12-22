@@ -6,15 +6,15 @@ kernel. The application controls transfers, streams and synchronization.
 
 ## On the host
 
-`Array<i32, Cuda>` owns a `DeviceBuffer<i32>` and exposes its length in rows.
+`Array<i32, CudaDeviceBuffer>` owns a `DeviceBuffer<i32>` and exposes its length in rows.
 Wrapping and unwrapping move the handle without copying data.
 
 ```rust
 use cuda_host::cuda_async::device_operation::DeviceOp;
 use narrow::array::Array;
-use narrow_cuda::{Cuda, Values};
+use narrow_cuda::{CudaDeviceBuffer, Values};
 
-let input = Array::<i32, Cuda>::from_buffer(Values::from_device_buffer(buffer));
+let input = Array::<i32, CudaDeviceBuffer>::from_buffer(Values::from_device_buffer(buffer));
 module
     .double_async(&prepared, input.as_buffer().as_device_buffer(), &mut output)
     .sync_on(&stream)?;
@@ -23,7 +23,7 @@ let buffer = input.into_buffer().into_device_buffer();
 
 For an untyped allocation, specify the scalar at allocation time
 (`DeviceBuffer::<i32>::zeroed(&stream, rows)?`) or when wrapping it
-(`Array::<i32, Cuda>::from_buffer(...)`). Rust can infer the item from a
+(`Array::<i32, CudaDeviceBuffer>::from_buffer(...)`). Rust can infer the item from a
 typed buffer, but a later kernel argument alone may leave it ambiguous.
 
 Allocate the buffers in the same context as the module and stream.
@@ -34,7 +34,7 @@ chain operations on one stream before waiting.
 
 ## Nullable columns
 
-`Array<Option<i32>, Cuda>` keeps the values in a `DeviceBuffer<i32>`.
+`Array<Option<i32>, CudaDeviceBuffer>` keeps the values in a `DeviceBuffer<i32>`.
 Initialize every element, including null rows, since `view` reads the value
 before applying the validity bitmap. The bitmap packs eight rows per byte.
 Three rows starting at bit 7 use the last bit of the first byte and the
@@ -42,7 +42,7 @@ first two bits of the next.
 
 ```rust
 let column = Values::try_from_parts(values, bits, 7)?;
-let input = Array::<Option<i32>, Cuda>::from_buffer(column);
+let input = Array::<Option<i32>, CudaDeviceBuffer>::from_buffer(column);
 
 let column = input.as_buffer();
 let (bits, offset) = column.validity().expect("explicit bitmap");
@@ -88,7 +88,7 @@ submitting work.
 
 ## Supported types
 
-`Cuda` stores numeric primitives and their nullable variants. The host can
+`CudaDeviceBuffer` stores numeric primitives and their nullable variants. The host can
 wrap `i128` and `u128` buffers, but the pinned compiler cannot yet generate
 device code for the `Option<T>` returned by `view` on those two types.
 

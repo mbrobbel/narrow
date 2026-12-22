@@ -44,7 +44,7 @@ where
         // SAFETY: Common validation and the caller guarantee a valid optional
         // validity buffer for the imported values.
         let collection = unsafe { Nulls::wrap(array, bitmap) }?;
-        Ok(Self::from_buffer(collection))
+        Ok(Self::from_buffer(collection.into()))
     }
 }
 

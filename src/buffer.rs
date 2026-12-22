@@ -1,4 +1,4 @@
-//! Contiguous collections for fixed size items.
+//! Contiguous storage for fixed-size items.
 
 extern crate alloc;
 
@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use core::{alloc::Allocator, borrow::Borrow, fmt, marker::PhantomData};
 
-use crate::{collection::Collection, fixed_size::FixedSize};
+use crate::{collection::Collection, fixed_size::FixedSize, length::Length};
 
 /// Constructor for contiguous [`Collection`]s of [`FixedSize`] items.
 ///
@@ -34,6 +34,69 @@ pub trait Buffer: Default {
     /// The [`Collection`] with [`FixedSize`] items.
     /// Can be borrowed as a contiguous slice of `T`.
     type For<T: FixedSize>: Borrow<[T]> + Collection<Owned = T>;
+}
+
+/// Contiguous storage for [`FixedSize`] items with a known length.
+///
+/// A buffer can live in memory that the current processor cannot read. Its
+/// length still lets [`Bitmap`](crate::bitmap::Bitmap) check that a range of
+/// bits fits in the buffer.
+///
+/// Every [`Buffer`] implements this trait with the same backing storage.
+/// Use `B: BufferStorage` to assemble buffers and `B: Buffer` to read them.
+/// The latter bound suffices for both operations. Specifying both bounds
+/// can hide the equality of the two `For` types from the compiler.
+///
+/// # Examples
+///
+/// ```
+/// use narrow::{
+///     bitmap::Bitmap, buffer::{Buffer, BufferStorage, SliceBuffer},
+///     collection::Collection, length::Length,
+/// };
+///
+/// fn mask<B: BufferStorage>(bytes: B::For<u8>, bits: usize) -> Bitmap<B> {
+///     Bitmap::from_parts(bytes, bits, 0)
+/// }
+///
+/// fn first<B: Buffer>(mask: &Bitmap<B>) -> Option<bool> {
+///     mask.owned(0)
+/// }
+///
+/// let bits = mask::<SliceBuffer>(&[1], 3);
+/// assert_eq!(bits.len(), 3);
+/// assert_eq!(first(&bits), Some(true));
+/// ```
+///
+/// Reading a bit requires access to the underlying bytes.
+///
+/// ```compile_fail,E0599
+/// use narrow::{bitmap::Bitmap, buffer::BufferStorage, collection::Collection};
+///
+/// fn read<B: BufferStorage>(bits: &Bitmap<B>) -> Option<bool> {
+///     bits.view(0)
+/// }
+/// ```
+pub trait BufferStorage {
+    /// Contiguous storage of `T`. Its [`Length`] counts elements of `T`.
+    type For<T: FixedSize>: Length;
+
+    /// Returns the number of contiguous elements available to a layout.
+    ///
+    /// The default uses [`Length::len`]. For a [`Buffer`] this is always the
+    /// length of the borrowed slice, even if the collection reports a
+    /// different length.
+    fn buffer_len<T: FixedSize>(buffer: &Self::For<T>) -> usize {
+        buffer.len()
+    }
+}
+
+impl<S: Buffer> BufferStorage for S {
+    type For<T: FixedSize> = S::For<T>;
+
+    fn buffer_len<T: FixedSize>(buffer: &Self::For<T>) -> usize {
+        buffer.borrow().len()
+    }
 }
 
 /// A [`Buffer`] whose collections are empty by default.

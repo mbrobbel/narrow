@@ -7,9 +7,9 @@
 //! ```
 //! use cuda_core::DeviceBuffer;
 //! use narrow::{array::Array, length::Length};
-//! use narrow_cuda::{Cuda, Values};
+//! use narrow_cuda::{CudaDeviceBuffer, Values};
 //!
-//! fn wrap(buffer: DeviceBuffer<i32>) -> Array<i32, Cuda> {
+//! fn wrap(buffer: DeviceBuffer<i32>) -> Array<i32, CudaDeviceBuffer> {
 //!     let len = buffer.len();
 //!     let array = Array::from_buffer(Values::from_device_buffer(buffer));
 //!     assert_eq!(array.len(), len);
@@ -32,13 +32,13 @@ use narrow::{
 ///
 /// ```compile_fail,E0599
 /// use narrow::{array::Array, collection::Collection};
-/// use narrow_cuda::Cuda;
+/// use narrow_cuda::CudaDeviceBuffer;
 ///
-/// fn read_on_host(array: &Array<i32, Cuda>) -> Option<i32> {
+/// fn read_on_host(array: &Array<i32, CudaDeviceBuffer>) -> Option<i32> {
 ///     array.view(0)
 /// }
 /// ```
-pub enum Cuda {}
+pub enum CudaDeviceBuffer {}
 
 /// One device element per row. Wrapping a buffer moves the handle without copying data.
 ///
@@ -74,17 +74,17 @@ impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Values<T> {
     /// ```
     /// use cuda_core::{DeviceBuffer, DeviceCopy};
     /// use narrow::{array::Array, fixed_size::FixedSize, layout::ArrayItem};
-    /// use narrow_cuda::Cuda;
+    /// use narrow_cuda::CudaDeviceBuffer;
     ///
     /// fn buffer<I: ArrayItem<Base: FixedSize + DeviceCopy>>(
-    ///     column: &Array<I, Cuda>,
+    ///     column: &Array<I, CudaDeviceBuffer>,
     /// ) -> &DeviceBuffer<I::Base> {
     ///     column.as_buffer().as_device_buffer()
     /// }
     ///
     /// fn inputs<T: FixedSize + DeviceCopy + ArrayItem>(
-    ///     required: &Array<T, Cuda>,
-    ///     nullable: &Array<Option<T>, Cuda>,
+    ///     required: &Array<T, CudaDeviceBuffer>,
+    ///     nullable: &Array<Option<T>, CudaDeviceBuffer>,
     /// ) {
     ///     let _: &DeviceBuffer<T> = buffer(required);
     ///     let _: &DeviceBuffer<T> = buffer(nullable);
@@ -188,13 +188,13 @@ impl<T: FixedSize + DeviceCopy> Values<Option<T>> {
     /// ```
     /// use cuda_core::DeviceBuffer;
     /// use narrow::array::Array;
-    /// use narrow_cuda::{Cuda, Values, ValuesError};
+    /// use narrow_cuda::{CudaDeviceBuffer, Values, ValuesError};
     ///
     /// fn wrap(values: DeviceBuffer<i32>, bits: DeviceBuffer<u8>, offset: usize)
-    ///     -> Result<Array<Option<i32>, Cuda>, ValuesError<i32>>
+    ///     -> Result<Array<Option<i32>, CudaDeviceBuffer>, ValuesError<i32>>
     /// {
     ///     let column = Values::try_from_parts(values, bits, offset)?;
-    ///     let array = Array::<_, Cuda>::from_buffer(column);
+    ///     let array = Array::<_, CudaDeviceBuffer>::from_buffer(column);
     ///     Ok(array)
     /// }
     /// ```
@@ -247,6 +247,6 @@ impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> Length for Values<T> {
     }
 }
 
-impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> ArrayStorage<T> for Cuda {
+impl<T: ArrayItem<Base: FixedSize + DeviceCopy>> ArrayStorage<T> for CudaDeviceBuffer {
     type Memory = Values<T>;
 }
