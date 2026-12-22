@@ -9,7 +9,7 @@ use narrow::{
     bitmap::ValidityBitmap,
     buffer::BufferRef,
     collection::ChildRef,
-    layout::{ArrayItem, variable_size_list::VariableSizeList},
+    layout::{ArrayItem, Memory, variable_size_list::VariableSizeList},
     nullability::{NonNullable, Nullability, Nullable},
 };
 
@@ -25,13 +25,13 @@ where
     T: ArrayItem,
     OffsetItem: ArrowListOffset,
     Storage: ExportBuffer,
-    T::Memory<Storage>: ArrowArrayLayout + 'static,
+    Memory<T, Storage>: ArrowArrayLayout + 'static,
 {
     type Buffers = [BufferPointer; 2];
     type Children = [Exported; 1];
 
     fn schema() -> ArrowSchema {
-        ArrowSchema::variable_size_list::<OffsetItem, NonNullable>(<T::Memory<Storage>>::schema())
+        ArrowSchema::variable_size_list::<OffsetItem, NonNullable>(Memory::<T, Storage>::schema())
     }
 
     fn buffers(&self, checker: &mut Checker<'_>) -> Result<Self::Buffers, ExportError> {
@@ -54,13 +54,13 @@ where
     T: ArrayItem,
     OffsetItem: ArrowListOffset,
     Storage: ExportBuffer,
-    T::Memory<Storage>: ArrowArrayLayout + 'static,
+    Memory<T, Storage>: ArrowArrayLayout + 'static,
 {
     type Buffers = [BufferPointer; 2];
     type Children = [Exported; 1];
 
     fn schema() -> ArrowSchema {
-        ArrowSchema::variable_size_list::<OffsetItem, Nullable>(<T::Memory<Storage>>::schema())
+        ArrowSchema::variable_size_list::<OffsetItem, Nullable>(Memory::<T, Storage>::schema())
     }
 
     fn buffers(&self, checker: &mut Checker<'_>) -> Result<Self::Buffers, ExportError> {

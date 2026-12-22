@@ -5,7 +5,7 @@ use core::ffi::CStr;
 use narrow::{
     buffer::SliceBuffer,
     collection::flatten::Flatten,
-    layout::{ArrayItem, fixed_size_list::FixedSizeList},
+    layout::{ArrayItem, Memory, fixed_size_list::FixedSizeList},
     length::Length,
 };
 
@@ -17,7 +17,7 @@ impl<'array, T, const N: usize, Nulls> ImportLayout<'array>
     for FixedSizeList<T, N, Nulls, SliceBuffer<'array>>
 where
     T: ArrayItem,
-    T::Memory<SliceBuffer<'array>>: ImportLayout<'array>,
+    Memory<T, SliceBuffer<'array>>: ImportLayout<'array>,
     Nulls: ImportNullability<'array>,
 {
     const FLAGS: i64 = Nulls::FLAGS;
@@ -46,7 +46,7 @@ where
     unsafe fn validate_child_schemas(schema: &ArrowSchema) -> Result<(), ImportError> {
         // SAFETY: The caller upholds the child schema requirements of
         // `ImportLayout::validate_child_schemas`.
-        unsafe { Self::validate_child_schema::<T::Memory<SliceBuffer<'array>>>(schema, 0) }
+        unsafe { Self::validate_child_schema::<Memory<T, SliceBuffer<'array>>>(schema, 0) }
     }
 
     unsafe fn import_validated(
@@ -59,7 +59,7 @@ where
 
         // SAFETY: Common parent fields are validated and the caller upholds
         // the Arrow C Data requirements for the retained child structures.
-        let child = unsafe { Self::import_child::<T::Memory<SliceBuffer<'array>>>(array, 0) }?;
+        let child = unsafe { Self::import_child::<Memory<T, SliceBuffer<'array>>>(array, 0) }?;
         let child_length = child.len();
         if length.checked_mul(N) != Some(child_length) {
             return Err(ImportError::FixedSizeListLengthMismatch {

@@ -1,6 +1,7 @@
 //! Nullable and non-nullable data.
 
 use crate::{
+    bitmap::Bitmap,
     buffer::{Buffer, BufferStorage},
     collection::Collection,
     length::Length,
@@ -51,6 +52,27 @@ pub trait Nullability: sealed::Sealed {
     /// directly on the layout. If a subtrait defines its own `Storage`,
     /// qualify that type as `<N as MyTrait>::Storage`.
     type Storage<T: Length, B: BufferStorage>: Length;
+
+    /// Borrows the values and any explicit validity bitmap without reading rows.
+    ///
+    /// Required columns and all-valid columns with an omitted bitmap both
+    /// return `None`. [`Self::NULLABLE`] distinguishes the two.
+    ///
+    /// ```
+    /// use narrow::{
+    ///     bitmap::Bitmap, buffer::BufferStorage, fixed_size::FixedSize,
+    ///     layout::fixed_size_primitive::FixedSizePrimitive, nullability::Nullability,
+    /// };
+    ///
+    /// fn parts<T: FixedSize, N: Nullability, B: BufferStorage>(
+    ///     rows: &FixedSizePrimitive<T, N, B>,
+    /// ) -> (&B::For<T>, Option<&Bitmap<B>>) {
+    ///     N::as_parts::<B::For<T>, B>(rows.as_buffer())
+    /// }
+    /// ```
+    fn as_parts<T: Length, B: BufferStorage>(
+        storage: &Self::Storage<T, B>,
+    ) -> (&T, Option<&Bitmap<B>>);
 
     /// The same storage with row access.
     ///
@@ -185,6 +207,12 @@ impl Nullability for NonNullable {
     type Storage<T: Length, B: BufferStorage> = T;
     type Collection<T: Collection, B: Buffer> = Self::Storage<T, B>;
 
+    fn as_parts<T: Length, B: BufferStorage>(
+        storage: &Self::Storage<T, B>,
+    ) -> (&T, Option<&Bitmap<B>>) {
+        (storage, None)
+    }
+
     fn map<T, U, F: FnOnce(T) -> U>(item: Self::Item<T>, f: F) -> Self::Item<U> {
         f(item)
     }
@@ -224,6 +252,12 @@ impl Nullability for Nullable {
     /// storage.
     type Storage<T: Length, B: BufferStorage> = Validity<T, B>;
     type Collection<T: Collection, B: Buffer> = Self::Storage<T, B>;
+
+    fn as_parts<T: Length, B: BufferStorage>(
+        storage: &Self::Storage<T, B>,
+    ) -> (&T, Option<&Bitmap<B>>) {
+        storage.as_parts()
+    }
 
     fn map<T, U, F: FnOnce(T) -> U>(item: Self::Item<T>, f: F) -> Self::Item<U> {
         item.map(f)

@@ -16,16 +16,17 @@ use crate::{
         Collection, CollectionAllocIn, CollectionRealloc, IndexedOwnedRange, TryReserveError,
         owned::IntoOwned, view::AsView,
     },
-    layout::{ArrayItem, MemoryLayout},
+    layout::{Layout, MemoryLayout},
     length::Length,
+    nullability::NonNullable,
 };
 
 /// A single-value type that can be reconstructed without storing any data.
 ///
 /// Implementations must represent one value, reproduced by `Default`. This
-/// includes `()` and fieldless structs. Implementing this trait alone does
-/// not select an array layout; an [`ArrayItem`] implementation selects
-/// `Nulls<Self, Storage::Alloc>` explicitly. `IntoOwned<Self>` lets collection
+/// includes `()` and fieldless structs. To store such a type in an array of
+/// nulls, implement [`Layout<NonNullable>`](Layout) and select
+/// `Nulls<Self, Storage::Alloc>`. `IntoOwned<Self>` lets collection
 /// views return the unit value directly. Nesting a custom unit in a
 /// variable-size list also requires an [`AsView`] implementation.
 ///
@@ -37,7 +38,7 @@ use crate::{
 /// ```
 /// use narrow::{
 ///     array::Array, buffer::Buffer, collection::{Collection, owned::IntoOwned},
-///     layout::{ArrayItem, null::{Nulls, Unit}},
+///     layout::{Layout, null::{Nulls, Unit}}, nullability::NonNullable,
 /// };
 ///
 /// #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -46,7 +47,7 @@ use crate::{
 ///     fn into_owned(self) -> Self { self }
 /// }
 /// impl Unit for Marker {}
-/// impl ArrayItem for Marker {
+/// impl Layout<NonNullable> for Marker {
 ///     type Memory<Storage: Buffer> = Nulls<Self, Storage::Alloc>;
 /// }
 /// let values = [Marker; 2].into_iter().collect::<Array<Marker>>();
@@ -56,7 +57,7 @@ pub trait Unit: Copy + Default + IntoOwned<Self> + 'static {}
 
 impl Unit for () {}
 
-impl ArrayItem for () {
+impl Layout<NonNullable> for () {
     type Memory<Storage: Buffer> = Nulls<(), Storage::Alloc>;
 }
 
@@ -337,7 +338,7 @@ mod tests {
                 slice.iter().copied()
             }
         }
-        impl ArrayItem for Marker {
+        impl Layout<NonNullable> for Marker {
             type Memory<Storage: Buffer> = Nulls<Self, Storage::Alloc>;
         }
 

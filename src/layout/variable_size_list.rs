@@ -6,7 +6,7 @@ use core::{fmt::Debug, ops::Range};
 use crate::{
     buffer::{Buffer, BufferRef, EmptyBuffer, VecBuffer},
     collection::{Collection, CollectionAllocIn, CollectionRealloc, TryReserveError},
-    layout::{ArrayItem, MemoryLayout},
+    layout::{ArrayItem, Memory, MemoryLayout},
     length::Length,
     nullability::{NonNullable, Nullability},
     offset::{Offset, Offsets},
@@ -34,7 +34,7 @@ pub struct VariableSizeList<
     Nulls: Nullability = NonNullable,
     OffsetItem: Offset = i32,
     Storage: Buffer = VecBuffer,
->(Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>);
+>(Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>);
 
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> MemoryLayout
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
@@ -57,7 +57,7 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer>
     /// ```
     #[must_use]
     pub fn from_buffer(
-        buffer: Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>,
+        buffer: Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>,
     ) -> Self {
         Self(buffer)
     }
@@ -77,7 +77,7 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer>
     #[must_use]
     pub fn into_buffer(
         self,
-    ) -> Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> {
+    ) -> Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> {
         self.0
     }
 }
@@ -85,7 +85,7 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer>
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> BufferRef
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 {
-    type Buffer = Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>;
+    type Buffer = Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>;
 
     fn buffer_ref(&self) -> &Self::Buffer {
         &self.0
@@ -95,7 +95,7 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Buff
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Debug
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: Debug,
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>: Debug,
 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("VariableSizeList").field(&self.0).finish()
@@ -105,14 +105,14 @@ where
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Copy
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: Copy,
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>: Copy,
 {
 }
 
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Clone
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: Clone,
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>: Clone,
 {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -122,7 +122,7 @@ where
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: EmptyBuffer> Default
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: Default,
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>: Default,
 {
     fn default() -> Self {
         Self(Default::default())
@@ -132,7 +132,7 @@ where
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer>
     Extend<Nulls::Item<Vec<T>>> for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>:
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>:
         Extend<Nulls::Item<Vec<T>>>,
 {
     fn extend<I: IntoIterator<Item = Nulls::Item<Vec<T>>>>(&mut self, iter: I) {
@@ -143,7 +143,7 @@ where
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer>
     FromIterator<Nulls::Item<Vec<T>>> for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>:
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>:
         FromIterator<Nulls::Item<Vec<T>>>,
 {
     fn from_iter<I: IntoIterator<Item = Nulls::Item<Vec<T>>>>(iter: I) -> Self {
@@ -162,24 +162,24 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Leng
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Collection
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 {
-    type View<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::View<'collection>
+    type View<'collection> = <Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> as Collection>::View<'collection>
     where
         Self: 'collection;
 
-    type Owned = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::Owned;
+    type Owned = <Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> as Collection>::Owned;
 
     fn view(&self, index: usize) -> Option<Self::View<'_>> {
         self.0.view(index)
     }
 
-    type OwnedRange<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::OwnedRange<'collection> where Self: 'collection;
+    type OwnedRange<'collection> = <Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> as Collection>::OwnedRange<'collection> where Self: 'collection;
 
     #[inline]
     fn iter_owned_range(&self, range: Range<usize>) -> Self::OwnedRange<'_> {
         self.0.iter_owned_range(range)
     }
 
-    type Iter<'collection> = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::Iter<'collection>
+    type Iter<'collection> = <Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> as Collection>::Iter<'collection>
     where
         Self: 'collection;
 
@@ -187,7 +187,7 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Coll
         self.0.iter_views()
     }
 
-    type IntoIter = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as Collection>::IntoIter;
+    type IntoIter = <Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> as Collection>::IntoIter;
 
     fn into_iter_owned(self) -> Self::IntoIter {
         self.0.into_iter_owned()
@@ -197,27 +197,27 @@ impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> Coll
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> CollectionAllocIn
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: CollectionAllocIn,
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>: CollectionAllocIn,
 {
-    type Alloc = <Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage> as CollectionAllocIn>::Alloc;
+    type Alloc = <Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage> as CollectionAllocIn>::Alloc;
 
     fn with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Self {
         Self(Nulls::Collection::<
-            Offsets<T::Memory<Storage>, OffsetItem, Storage>,
+            Offsets<Memory<T, Storage>, OffsetItem, Storage>,
             Storage,
         >::with_capacity_in(capacity, alloc))
     }
 
     fn from_iter_in<I: IntoIterator<Item = Self::Owned>>(iter: I, alloc: Self::Alloc) -> Self {
         Self(Nulls::Collection::<
-            Offsets<T::Memory<Storage>, OffsetItem, Storage>,
+            Offsets<Memory<T, Storage>, OffsetItem, Storage>,
             Storage,
         >::from_iter_in(iter, alloc))
     }
 
     fn try_with_capacity_in(capacity: usize, alloc: Self::Alloc) -> Result<Self, TryReserveError> {
         Nulls::Collection::<
-            Offsets<T::Memory<Storage>, OffsetItem, Storage>,
+            Offsets<Memory<T, Storage>, OffsetItem, Storage>,
             Storage,
         >::try_with_capacity_in(capacity, alloc)
         .map(Self)
@@ -228,7 +228,7 @@ where
         alloc: Self::Alloc,
     ) -> Result<Self, TryReserveError> {
         Nulls::Collection::<
-            Offsets<T::Memory<Storage>, OffsetItem, Storage>,
+            Offsets<Memory<T, Storage>, OffsetItem, Storage>,
             Storage,
         >::try_from_iter_in(iter, alloc)
         .map(Self)
@@ -238,7 +238,7 @@ where
 impl<T: ArrayItem, Nulls: Nullability, OffsetItem: Offset, Storage: Buffer> CollectionRealloc
     for VariableSizeList<T, Nulls, OffsetItem, Storage>
 where
-    Nulls::Collection<Offsets<T::Memory<Storage>, OffsetItem, Storage>, Storage>: CollectionRealloc,
+    Nulls::Collection<Offsets<Memory<T, Storage>, OffsetItem, Storage>, Storage>: CollectionRealloc,
 {
     fn allocator(&self) -> Self::Alloc {
         self.0.allocator()

@@ -47,6 +47,39 @@ fn primitive_storage_preserves_the_allocation_and_omitted_mask() {
     assert_eq!(values.0.as_ptr(), ptr);
 }
 
+#[test]
+fn bitmap_recovers_opaque_buffer_before_retry() {
+    let bytes = Allocation(Box::new([0b1010_0000_u8]));
+    let ptr = bytes.0.as_ptr();
+    let error = Bitmap::<Opaque>::try_from_parts_recover(bytes, 3, usize::MAX).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        BitmapError::OutOfBounds {
+            offset: usize::MAX,
+            bits: 3,
+            bytes: 1
+        }
+    );
+    let (bytes, bits, offset) = error.into_parts();
+    assert_eq!((bytes.0.as_ptr(), bits, offset), (ptr, 3, usize::MAX));
+    let mask = Bitmap::<Opaque>::try_from_parts_recover(bytes, bits, 5).unwrap();
+    assert_eq!(mask.bit_offset(), 5);
+    assert_eq!(mask.len(), bits);
+    assert_eq!(mask.as_buffer().0.as_ptr(), ptr);
+}
+
+#[test]
+fn required_and_implicit_validity_borrow_the_same_values() {
+    let values = Allocation(Box::new([1_i32]));
+    let (required, mask) = NonNullable::as_parts::<_, Opaque>(&values);
+    assert!(mask.is_none());
+    let ptr = required.0.as_ptr();
+    let rows = Validity::<_, Opaque>::from_collection(values);
+    let (optional, bits) = Nullable::as_parts::<_, Opaque>(&rows);
+    assert!(bits.is_none());
+    assert_eq!(optional.0.as_ptr(), ptr);
+}
+
 fn flags<B: BufferStorage>(values: B::For<u8>, bits: B::For<u8>) -> Boolean<Nullable, B> {
     let values = Boolean::<NonNullable, B>::from_buffer(Bitmap::from_parts(values, 3, 7));
     let mask = Bitmap::from_parts(bits, values.len(), 1);
@@ -60,9 +93,11 @@ fn boolean_storage_preserves_independent_bit_offsets() {
     let ptrs = (values.0.as_ptr(), bits.0.as_ptr());
     let stored = flags::<Opaque>(values, bits);
     assert_eq!(stored.len(), 3);
-    let (values, mask) = stored.as_buffer().as_parts();
+    let (values, mask) = Nullable::as_parts::<_, Opaque>(stored.as_buffer());
+    let mask = mask.unwrap();
     assert_eq!(values.bit_offset(), 7);
-    assert_eq!(mask.unwrap().bit_offset(), 1);
+    assert_eq!(mask.bit_offset(), 1);
+    assert_eq!(mask.as_buffer().0.as_ptr(), ptrs.1);
 
     let (values, mask) = stored.into_buffer().into_parts();
     let (values, _, _) = values.into_parts();
@@ -237,6 +272,17 @@ impl narrow::buffer::Buffer for Readable {
 fn readable_bitmap_checks_the_borrowed_slice_length() {
     type Bits = Bitmap<Readable>;
     let short = || MisreportedLen(vec![0], usize::MAX);
+    let error = Bits::try_from_parts_recover(short(), 2, 7).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        BitmapError::OutOfBounds {
+            offset: 7,
+            bits: 2,
+            bytes: 1
+        }
+    );
+    let (raw, _, _) = error.into_parts();
+    assert_eq!(raw.0, [0]);
     assert_eq!(
         Bits::try_from_parts(short(), 2, 7).unwrap_err(),
         BitmapError::OutOfBounds {

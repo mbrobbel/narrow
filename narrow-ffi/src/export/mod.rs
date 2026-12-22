@@ -5,7 +5,11 @@ extern crate alloc;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{fmt, ptr};
 
-use narrow::{array::Array, layout::ArrayItem, length::Length};
+use narrow::{
+    array::Array,
+    layout::{ArrayItem, Memory},
+    length::Length,
+};
 
 use crate::{ArrowArray, ArrowSchema, ArrowType};
 
@@ -357,7 +361,7 @@ impl<T, Storage> Export for Array<T, Storage>
 where
     T: ArrayItem,
     Storage: ExportBuffer,
-    T::Memory<Storage>: ArrowArrayLayout + Send + Sync + 'static,
+    Memory<T, Storage>: ArrowArrayLayout + Send + Sync + 'static,
 {
     fn export(self) -> Result<(ArrowArray, ArrowSchema), ExportError> {
         self.into_buffer().export()

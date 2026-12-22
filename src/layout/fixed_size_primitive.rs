@@ -97,6 +97,22 @@ impl<T: FixedSize, Nulls: Nullability, Storage: BufferStorage>
         &self.0
     }
 
+    /// Borrows the entire backing storage exclusively.
+    ///
+    /// For nullable rows this borrows the [`Validity`](crate::validity::Validity)
+    /// wrapper, keeping the values and bitmap together.
+    ///
+    /// ```
+    /// use narrow::{collection::Collection, layout::fixed_size_primitive::FixedSizePrimitive};
+    ///
+    /// let mut rows = FixedSizePrimitive::<i32>::from_buffer(vec![1, 2]);
+    /// rows.as_buffer_mut()[0] = 3;
+    /// assert_eq!(rows.view(0), Some(3));
+    /// ```
+    pub fn as_buffer_mut(&mut self) -> &mut Nulls::Storage<Storage::For<T>, Storage> {
+        &mut self.0
+    }
+
     /// Returns the backing storage of this [`FixedSizePrimitive`].
     ///
     /// This is the inverse of [`FixedSizePrimitive::from_buffer`].

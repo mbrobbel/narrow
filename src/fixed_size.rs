@@ -2,11 +2,15 @@
 
 use core::{mem, ops::Deref};
 
+use crate::{layout::ArrayItem, nullability::NonNullable};
+
 /// Fixed-size types.
 ///
 /// This sealed set identifies scalar types that can be stored in Arrow's
 /// contiguous, fixed-width value buffers. Sealing prevents unsupported
 /// representations from entering layouts that rely on this guarantee.
+/// Each scalar is its own [`ArrayItem::Base`]. Optionality belongs to the
+/// surrounding `Option<T>`, so the scalar itself is always [`NonNullable`].
 ///
 /// None of these types have interior mutability, so memory borrowed as a
 /// slice of them cannot change while it is borrowed. `narrow-ffi` relies on
@@ -19,7 +23,9 @@ use core::{mem, ops::Deref};
 ///
 /// assert_eq!(u32::SIZE, 4);
 /// ```
-pub trait FixedSize: Copy + sealed::Sealed + 'static {
+pub trait FixedSize:
+    ArrayItem<Base = Self, Nulls = NonNullable> + Copy + sealed::Sealed + 'static
+{
     /// The size of this type in bytes.
     const SIZE: usize = mem::size_of::<Self>();
 }

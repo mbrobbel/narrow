@@ -99,6 +99,41 @@ impl fmt::Display for BitmapError {
 
 impl core::error::Error for BitmapError {}
 
+/// A failed [`Bitmap::try_from_parts_recover`] conversion that retains the byte buffer.
+pub struct FromPartsError<B> {
+    kind: BitmapError,
+    buffer: B,
+}
+
+impl<B> FromPartsError<B> {
+    /// Returns the reason the bitmap could not be constructed.
+    #[must_use]
+    pub fn kind(&self) -> BitmapError {
+        self.kind
+    }
+
+    /// Returns the original byte buffer, number of bits and bit offset.
+    #[must_use]
+    pub fn into_parts(self) -> (B, usize, usize) {
+        let BitmapError::OutOfBounds { bits, offset, .. } = self.kind;
+        (self.buffer, bits, offset)
+    }
+}
+
+impl<B> Debug for FromPartsError<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&self.kind, f)
+    }
+}
+
+impl<B> fmt::Display for FromPartsError<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.kind, f)
+    }
+}
+
+impl<B> core::error::Error for FromPartsError<B> {}
+
 /// A collection of bits.
 ///
 /// The bits are stored LSB-first in the bytes of a buffer. Constructing a
@@ -162,6 +197,7 @@ impl<Storage: BufferStorage<For<u8>: Debug>> Debug for Bitmap<Storage> {
 impl<Storage: BufferStorage> Bitmap<Storage> {
     /// Constructs a [`Bitmap`] from its raw parts: a byte `buffer`, the number
     /// of `bits` it stores, and a bit `offset` into the buffer.
+    /// Use [`Self::try_from_parts_recover`] to keep the buffer on failure.
     ///
     /// # Errors
     ///
@@ -183,6 +219,45 @@ impl<Storage: BufferStorage> Bitmap<Storage> {
         bits: usize,
         offset: usize,
     ) -> Result<Self, BitmapError> {
+        match Self::checked_parts(buffer, bits, offset) {
+            Ok(bitmap) => Ok(bitmap),
+            Err((error, _)) => Err(error),
+        }
+    }
+
+    /// Like [`Self::try_from_parts`], retaining the original buffer on failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FromPartsError`] if the bit range overflows or extends
+    /// beyond the available bytes.
+    ///
+    /// ```
+    /// use narrow::{bitmap::Bitmap, buffer::VecBuffer};
+    ///
+    /// let error = Bitmap::<VecBuffer>::try_from_parts_recover(vec![0b1010_0000], 3, 6)
+    ///     .unwrap_err();
+    /// let (bytes, bits, offset) = error.into_parts();
+    /// assert_eq!(offset, 6);
+    /// let bitmap = Bitmap::<VecBuffer>::try_from_parts_recover(bytes, bits, 5).unwrap();
+    /// assert_eq!(bitmap.into_iter().collect::<Vec<_>>(), [true, false, true]);
+    /// ```
+    pub fn try_from_parts_recover(
+        buffer: Storage::For<u8>,
+        bits: usize,
+        offset: usize,
+    ) -> Result<Self, FromPartsError<Storage::For<u8>>> {
+        Self::checked_parts(buffer, bits, offset).map_err(|(kind, original)| FromPartsError {
+            kind,
+            buffer: original,
+        })
+    }
+
+    fn checked_parts(
+        buffer: Storage::For<u8>,
+        bits: usize,
+        offset: usize,
+    ) -> Result<Self, (BitmapError, Storage::For<u8>)> {
         let bytes = Storage::buffer_len::<u8>(&buffer);
         let capacity = bytes.saturating_mul(8);
         match offset.checked_add(bits) {
@@ -191,11 +266,14 @@ impl<Storage: BufferStorage> Bitmap<Storage> {
                 bits,
                 offset,
             }),
-            _ => Err(BitmapError::OutOfBounds {
-                offset,
-                bits,
-                bytes,
-            }),
+            _ => Err((
+                BitmapError::OutOfBounds {
+                    offset,
+                    bits,
+                    bytes,
+                },
+                buffer,
+            )),
         }
     }
 
