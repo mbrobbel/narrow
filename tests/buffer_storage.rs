@@ -47,6 +47,27 @@ fn primitive_storage_preserves_the_allocation_and_omitted_mask() {
     assert_eq!(values.0.as_ptr(), ptr);
 }
 
+#[test]
+fn bitmap_recovers_opaque_buffer_before_retry() {
+    let bytes = Allocation(Box::new([0b1010_0000_u8]));
+    let ptr = bytes.0.as_ptr();
+    let error = Bitmap::<Opaque>::try_from_parts_recover(bytes, 3, usize::MAX).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        BitmapError::OutOfBounds {
+            offset: usize::MAX,
+            bits: 3,
+            bytes: 1
+        }
+    );
+    let (bytes, bits, offset) = error.into_parts();
+    assert_eq!((bytes.0.as_ptr(), bits, offset), (ptr, 3, usize::MAX));
+    let mask = Bitmap::<Opaque>::try_from_parts_recover(bytes, bits, 5).unwrap();
+    assert_eq!(mask.bit_offset(), 5);
+    assert_eq!(mask.len(), bits);
+    assert_eq!(mask.as_buffer().0.as_ptr(), ptr);
+}
+
 fn flags<B: BufferStorage>(values: B::For<u8>, bits: B::For<u8>) -> Boolean<Nullable, B> {
     let values = Boolean::<NonNullable, B>::from_buffer(Bitmap::from_parts(values, 3, 7));
     let mask = Bitmap::from_parts(bits, values.len(), 1);
@@ -237,6 +258,17 @@ impl narrow::buffer::Buffer for Readable {
 fn readable_bitmap_checks_the_borrowed_slice_length() {
     type Bits = Bitmap<Readable>;
     let short = || MisreportedLen(vec![0], usize::MAX);
+    let error = Bits::try_from_parts_recover(short(), 2, 7).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        BitmapError::OutOfBounds {
+            offset: 7,
+            bits: 2,
+            bytes: 1
+        }
+    );
+    let (raw, _, _) = error.into_parts();
+    assert_eq!(raw.0, [0]);
     assert_eq!(
         Bits::try_from_parts(short(), 2, 7).unwrap_err(),
         BitmapError::OutOfBounds {
